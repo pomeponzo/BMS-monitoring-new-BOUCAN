@@ -21,7 +21,7 @@ DATA=[
 for a,n in [(0x3304,"Consommation jour"),(0x3306,"Consommation mois"),(0x3308,"Consommation année"),(0x330A,"Consommation totale"),(0x330C,"Production jour"),(0x330E,"Production mois"),(0x3310,"Production année"),(0x3312,"Production totale")]:
     DATA.append((a,n+" kWh",100,2,False,4))
 DATA.append((0x331B,"Courant batterie net A",100,2,True,4))
-PARAM=[(0x9000,"Type batterie",1),(0x9001,"Capacité Ah",1),(0x9002,"Compensation température (brut)",1)]
+PARAM=[(0x9000,"Type batterie",1),(0x9001,"Capacité Ah",1),(0x9002,"Compensation température mV/°C/2V",100)]
 for i,n in enumerate(["Coupure surtension","Limite charge","Retour surtension","Égalisation","Boost","Floating","Retour boost","Retour tension basse","Retour alerte basse","Alerte tension basse","Coupure tension basse","Limite décharge"]):
     PARAM.append((0x9003+i,n+" V",100))
 PARAM += [(0x9067,"Tension nominale (code)",1),(0x906A,"Sortie manuelle par défaut",1),(0x906B,"Durée égalisation min",1),(0x906C,"Durée boost min",1),(0x906D,"Décharge batterie %",1),(0x906E,"Charge batterie %",1),(0x9070,"Mode charge (code)",1)]
@@ -52,9 +52,9 @@ class App:
         pbar=ttk.Frame(self.settings); pbar.pack(fill="x")
         ttk.Button(pbar,text="Lire les paramètres",command=self.read_params).pack(side="left")
         ttk.Button(pbar,text="Exporter configuration",command=self.save_params).pack(side="left")
-        ttk.Button(pbar,text="Modifier durée boost",command=self.edit).pack(side="left")
-        self.unlock=tk.BooleanVar(); ttk.Checkbutton(pbar,text="Autoriser essai durée boost (profil vérifié par utilisateur)",variable=self.unlock).pack(side="left")
-        ttk.Label(self.settings,text="Les seuils et paramètres non validés restent verrouillés.").pack()
+        ttk.Button(pbar,text="Modifier le paramètre sélectionné",command=self.edit).pack(side="left")
+        self.pt.bind("<Double-1>",lambda e:self.edit()); self.unlock=tk.BooleanVar(); ttk.Checkbutton(pbar,text="Autoriser écritures (profil vérifié)",variable=self.unlock).pack(side="left")
+        ttk.Label(self.settings,text="Double-cliquer sur un paramètre lu pour le modifier. Vérifier les limites de la batterie.").pack()
         self.ht=self.table(self.hist,("Heure","PV W","Batterie V","Charge A"))
         ttk.Button(self.hist,text="Exporter CSV",command=self.export).pack()
         controls=ttk.Frame(self.diag); controls.pack(fill="x")
@@ -80,7 +80,7 @@ class App:
         try:
             while True:
                 done,result,err=self.q.get_nowait();self.busy=False
-                if err:self.status.set("Erreur : "+err);self.log.insert("end",err+"\n")
+                if err:self.status.set("Erreur : "+err);self.log.insert("end",err+"\n");messagebox.showerror("Communication",err)
                 else:done(result)
         except queue.Empty:pass
         self.root.after(100,self.drain)
@@ -126,7 +126,7 @@ class App:
     def render(self):
         for t in (self.dt,self.pt):t.delete(*t.get_children())
         for a,n,*_ in DATA:self.dt.insert("","end",values=(hex(a),n,self.live.get(a,"—")))
-        for a,n,s in PARAM:self.pt.insert("","end",iid=str(a),values=(hex(a),n,self.params.get(a,"—"),"Essai limité" if a==0x906C else "Verrouillé"))
+        for a,n,s in PARAM:self.pt.insert("","end",iid=str(a),values=(hex(a),n,self.params.get(a,"—"),"Modifiable" if a in self.params else "Non lu"))
         v=self.live.get(0x3102);self.hero.config(text="— W" if v is None else f"{v:.1f} W")
         self.graph.delete("all"); vals=[r[1] for r in self.samples[-90:] if r[1] is not None];w=max(1,self.graph.winfo_width());m=max([1]+vals)
         if len(vals)>1:self.graph.create_line(*[p for i,v in enumerate(vals) for p in (i*w/(len(vals)-1),95-v/m*85)],fill="#d78f65",width=2)
@@ -141,17 +141,53 @@ class App:
         def done(v):self.params=v;self.render()
         self.run(work,done)
     def edit(self):
-        from tkinter.simpledialog import askinteger
-        if not self.connected or self.busy or not self.unlock.get() or 0x906C not in self.params:return
-        old=int(self.params[0x906C]);new=askinteger("Boost","Durée en minutes (selon notice batterie)",initialvalue=old,minvalue=0,maxvalue=180,parent=self.root)
-        if new is None or not messagebox.askyesno("Confirmation",f"Profil non certifié. Modifier durée boost {old} → {new} min ? Vérifier la notice batterie."):return
+        from tkinter.simpledialog import askstring
+        from decimal import Decimal, InvalidOperation
+        if not self.connected or self.busy:
+            messagebox.showwarning("Connexion","Connecter le MPPT et attendre la fin de la lecture.");return
+        sel=self.pt.selection()
+        if not sel:
+            messagebox.showwarning("Paramètre","Sélectionner une ligne.");return
+        a=int(sel[0])
+        if a not in self.params:
+            messagebox.showwarning("Lecture","Lire les paramètres avant modification.");return
+        if not self.unlock.get():
+            messagebox.showwarning("Écriture","Confirmer le profil et cocher Autoriser écritures.");return
+        _,name,scale=next(p for p in PARAM if p[0]==a)
+        old=round(self.params[a]*scale)
+        value=askstring(name,"Nouvelle valeur (voir limites constructeur) :",initialvalue=str(self.params[a]),parent=self.root)
+        if value is None:return
+        try:
+            d=Decimal(value.replace(",", "."))*scale
+            if not d.is_finite() or d!=d.to_integral_value() or not 0<=d<=65535:raise ValueError()
+            new=int(d)
+            bounds={0x9001:(1,9999),0x9002:(0,900),0x906A:(0,1),0x906B:(0,180),0x906C:(0,180),0x906D:(0,100),0x906E:(0,100),0x9070:(0,1)}
+            if a in bounds and not bounds[a][0]<=new<=bounds[a][1]:raise ValueError()
+            if 0x9003<=a<=0x900E and not 900<=new<=6800:raise ValueError()
+        except (ValueError,InvalidOperation,OverflowError):
+            messagebox.showerror("Valeur","Valeur hors limites ou précision non supportée.");return
+        if new==old:return
+        if not messagebox.askyesno("Confirmation",f"{name} ({a:#06x}) : {old/scale:g} → {new/scale:g}\nProfil EPEVER candidat. Confirmer que le registre, la chimie et les limites de tension de la batterie ont été vérifiés. Une valeur incorrecte peut endommager la batterie."):
+            return
         def work():
-            if self.dev.read_register(0x906C,0,3)!=old:raise ValueError("Valeur modifiée depuis lecture")
-            self.dev.write_register(0x906C,new,0,6)
-            v=self.dev.read_register(0x906C,0,3)
-            if v!=new:raise ValueError("Écriture non confirmée")
-            return v
-        def done(v):self.params[0x906C]=v;self.render();self.unlock.set(False);messagebox.showinfo("Lecture retour","Valeur confirmée")
+            if 0x9003<=a<=0x900E:
+                block=self.dev.read_registers(0x9000,15,3)
+                if block[0]!=0:raise ValueError("Sélectionner le type USER selon le manuel avant de modifier les tensions.")
+                if block[a-0x9000]!=old:raise ValueError("Valeur modifiée depuis lecture.")
+                block[a-0x9000]=new
+                v=lambda addr:block[addr-0x9000]
+                if not (v(0x9003)>v(0x9004)>=v(0x9006)>=v(0x9007)>=v(0x9008)>v(0x9009) and v(0x9003)>v(0x9005) and v(0x900A)>v(0x900D)>=v(0x900E) and v(0x900B)>v(0x900C)):
+                    raise ValueError("Seuils incohérents : vérifier les relations de tension du manuel.")
+            elif self.dev.read_register(a,0,3)!=old:raise ValueError("Valeur modifiée depuis lecture.")
+            self.dev.write_registers(a,[new])
+            actual=self.dev.read_register(a,0,3)
+            if actual!=new:raise ValueError("Écriture non confirmée : relire les paramètres.")
+            return actual/scale
+        def done(v):
+            self.params[a]=v;self.render();self.unlock.set(False)
+            messagebox.showinfo("Lecture retour",f"{name} : {v:g} confirmé par le MPPT.")
+            self.read_params()
+        self.unlock.set(False)
         self.run(work,done)
     def raw(self):
         if not self.connected:return
