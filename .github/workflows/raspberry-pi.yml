@@ -1,0 +1,21 @@
+name: Raspberry Pi checks
+on:
+  push:
+    paths:
+      - 'raspberry-pi/**'
+      - '.github/workflows/raspberry-pi.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest -v test_protocol
+        working-directory: raspberry-pi
+      - run: python -m py_compile app.py protocol.py transport.py
+        working-directory: raspberry-pi
+      - run: bash -n raspberry-pi/install.sh
+      - run: unzip -t raspberry-pi/Boucan-battery-monitor-Raspberry-Pi-v0.2.0.zip
