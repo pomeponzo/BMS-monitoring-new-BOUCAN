@@ -25,6 +25,6 @@ The dashboard opens in a window and starts with the desktop session when install
 
 Boucan polls the MP3749 at 115200 baud, address 1, over a USB–RS485 adapter. It prefers a single FTDI adapter. To select a specific port, run `BOUCAN_MPPT_PORT=/dev/serial/by-id/<identifier> ~/.local/bin/boucan-monitor`. The account needs access to the serial port, typically through the `dialout` group.
 
-The dashboard follows Solar → MPPT → Battery. It highlights MPPT charge current, battery net current and battery state of charge. Between the devices it shows MPPT output power minus PV input power, then MPPT voltage minus BMS voltage with a ten-minute rolling average. The voltage comparison uses readings at most four seconds apart. The SOC chart covers the last three days and shows gaps when readings are missing.
+The dashboard follows Solar → MPPT → Battery. It highlights MPPT charge current, battery net current and battery state of charge. Between the devices it shows MPPT output power minus PV input power, then MPPT voltage minus BMS voltage with a ten-minute rolling average. The voltage comparison uses readings at most four seconds apart. A warning appears when the average rises above 0.15 V. Solar power on the left and charge history on the right each cover the last three days. The solar chart uses recorded PV power averaged into five-minute intervals. Both charts show gaps when readings are missing.
 
 Controller settings use the same reads and readback checks as the Windows app. All writes require confirmation.

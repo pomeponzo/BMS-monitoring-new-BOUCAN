@@ -11,6 +11,7 @@ from solar_transport import SolarWorker
 from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, INK, MUTED, PANEL, RED, label, plot
 
 DATA=Path.home()/".local/share/boucan-battery-monitor/data"
+SOLAR_SAMPLE_BUCKET = 60
 
 class Store:
     def __init__(self):
@@ -20,7 +21,12 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS journal(k TEXT PRIMARY KEY, date TEXT, data TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS charge_samples(t REAL PRIMARY KEY, soc REAL NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS voltage_gaps(t REAL PRIMARY KEY, volts REAL NOT NULL)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS solar_minutes("
+            "t INTEGER PRIMARY KEY, watt_sum REAL NOT NULL, sample_count INTEGER NOT NULL)"
+        )
         self.db.commit()
+        self.solar_pending = None
     def sample(self,t,a,soc):
         self.db.execute("INSERT OR REPLACE INTO samples VALUES(?,?)",(t,a))
         self.db.execute("DELETE FROM samples WHERE t<?",(t-7*86400,))
@@ -33,6 +39,28 @@ class Store:
         return self.db.execute(
             "SELECT avg(t),avg(soc) FROM charge_samples WHERE t>=? "
             "GROUP BY CAST(t / ? AS INTEGER) ORDER BY avg(t)", (start, CHARGE_BUCKET)
+        ).fetchall()
+    def record_solar(self, timestamp, watts):
+        minute = int(timestamp // SOLAR_SAMPLE_BUCKET) * SOLAR_SAMPLE_BUCKET
+        if self.solar_pending is not None and self.solar_pending[0] != minute:
+            self.flush_solar()
+        _, total, count = self.solar_pending or (minute, 0.0, 0)
+        self.solar_pending = (minute, total + watts, count + 1)
+    def flush_solar(self):
+        if self.solar_pending is None:
+            return
+        with self.db:
+            self.db.execute(
+                "INSERT INTO solar_minutes VALUES(?,?,?) "
+                "ON CONFLICT(t) DO UPDATE SET watt_sum=watt_sum+excluded.watt_sum, "
+                "sample_count=sample_count+excluded.sample_count", self.solar_pending
+            )
+            self.db.execute("DELETE FROM solar_minutes WHERE t<?", (self.solar_pending[0] - CHARGE_HISTORY,))
+        self.solar_pending = None
+    def solar_points(self, start):
+        return self.db.execute(
+            "SELECT avg(t),sum(watt_sum)/sum(sample_count) FROM solar_minutes WHERE t>=? "
+            "GROUP BY t / ? ORDER BY avg(t)", (start, CHARGE_BUCKET)
         ).fetchall()
     def voltage_gaps(self, start):
         return self.db.execute("SELECT t,volts FROM voltage_gaps WHERE t>=? ORDER BY t", (start,)).fetchall()
@@ -313,7 +341,12 @@ class App:
                 messagebox.showinfo(e["date"],"Cells: "+" / ".join(map(str,e["cells"]))+" mV\nTemperatures: "+" / ".join(map(str,e["temps"]))+" °C",parent=win)
         tree.bind("<Double-1>",details);refresh("All")
     def close(self):
-        self.worker.stop_flag.set();self.solar.stop.set();self.root.destroy()
+        self.worker.stop_flag.set()
+        self.solar.stop.set()
+        try:
+            self.store.flush_solar()
+        finally:
+            self.root.destroy()
 
 if __name__=="__main__":
     root = tk.Tk()

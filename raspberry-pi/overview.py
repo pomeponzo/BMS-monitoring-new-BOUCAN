@@ -10,12 +10,14 @@ from tkinter import messagebox, ttk
 
 from mppt import CHOICES, DATA, PARAM, display_number, encode_parameter, validate_parameters
 
-from visuals import AMBER, BG, BLUE, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, card, label, plot
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, card, label, plot
 
 HISTORY = 600
 CHARGE_HISTORY = 3 * 86400
 CHARGE_BUCKET = 300
 CHART_REFRESH_SECONDS = 5
+THREE_DAY_MARKS = ((1/3, "2d ago"), (2/3, "1d ago"))
+GAP_WARNING = "high voltage gap between MPPT and battery - the mppt remote voltage cable might be disconnected"
 
 
 def metric(value, unit, precision=1, signed=False):
@@ -32,12 +34,13 @@ class Overview(tk.Canvas):
         self.mppt = {}
         self.mppt_at = 0
         self.error = "MPPT offline"
-        self.history = {key: deque(maxlen=900) for key in ("pv", "mppt", "bms", "gap")}
-        self.charge_history = app.store.charge_points(time.time() - CHARGE_HISTORY)
-        self.next_charge_refresh = time.monotonic() + 20
-        self.history["gap"].extend(app.store.voltage_gaps(time.time() - HISTORY))
+        self.history = {key: deque(maxlen=900) for key in ("mppt", "bms", "gap")}
+        now = time.time()
+        self.charge_history = app.store.charge_points(now - CHARGE_HISTORY)
+        self.solar_history = app.store.solar_points(now - CHARGE_HISTORY)
+        self.next_history_refresh = time.monotonic() + 20
+        self.history["gap"].extend(app.store.voltage_gaps(now - HISTORY))
         self.chart_mode = "soc"
-        self.side_chart = "gap"
         self.settings = None
         self.layout = None
         self.flow_state = None
@@ -75,9 +78,10 @@ class Overview(tk.Canvas):
             if kind == "sample":
                 self.mppt_at, self.mppt = data
                 self.error = ""
-                for key, reg in (("pv", 0x3102), ("mppt", 0x3104)):
-                    if reg in self.mppt:
-                        self.history[key].append((self.mppt_at, self.mppt[reg]))
+                if 0x3102 in self.mppt:
+                    self.app.store.record_solar(self.mppt_at, self.mppt[0x3102])
+                if 0x3104 in self.mppt:
+                    self.history["mppt"].append((self.mppt_at, self.mppt[0x3104]))
             elif kind == "offline":
                 self.error = data
             elif self.settings and self.settings.winfo_exists():
@@ -88,13 +92,15 @@ class Overview(tk.Canvas):
                     self.read_settings_button.configure(state="normal")
         now = time.time()
         self.record_gap(now)
-        if visible and self.chart_mode == "soc" and time.monotonic() >= self.next_charge_refresh:
-            self.charge_history = self.app.store.charge_points(now - CHARGE_HISTORY)
-            self.next_charge_refresh = time.monotonic() + 20
+        if visible and time.monotonic() >= self.next_history_refresh:
+            self.solar_history = self.app.store.solar_points(now - CHARGE_HISTORY)
+            if self.chart_mode == "soc":
+                self.charge_history = self.app.store.charge_points(now - CHARGE_HISTORY)
+            self.next_history_refresh = time.monotonic() + 20
 
-    def gap_points(self, now):
-        return [(timestamp, gap) for timestamp, gap in self.history["gap"]
-                if now-HISTORY <= timestamp <= now]
+    def average_gap(self, now):
+        gaps = [gap for timestamp, gap in self.history["gap"] if now-HISTORY <= timestamp <= now]
+        return round(fmean(gaps), 9) if gaps else None
 
     def draw(self):
         width, height = self.winfo_width(), self.winfo_height()
@@ -108,13 +114,15 @@ class Overview(tk.Canvas):
         fresh = bool(battery and self.app.link and now-self.app.stamp < 8)
         mppt = self.mppt if not self.error and now-self.mppt_at < 10 else {}
         voltage_gap = metric(self.live_gap(now), "V", 2, True)
-        gaps = self.gap_points(now)
-        average = metric(fmean(value for _, value in gaps) if gaps else None, "V", 2, True)
+        mean_gap = self.average_gap(now)
+        average = metric(mean_gap, "V", 2, True)
+        warn_gap = mean_gap is not None and mean_gap > 0.15
         span = min(width-40, 1480)
         start = (width-span)/2
         content_height = min(height - 36, 820)
         top, gutter = (height - content_height) / 2, 16
-        flow_height = min(310, max(144, (content_height - gutter) * .46))
+        flow_height = min(310, max(136, (content_height - gutter) * .46))
+        warning_height = 22 if warn_gap else 0
         bridge = min(146, max(72, span * .12))
         tile = (span-2*bridge)/3
         readings = tuple(mppt.get(reg) for reg in (0x3100, 0x3101, 0x3102, 0x3104, 0x3105, 0x3106, 0x3111, 0x3201, 0x330C))
@@ -122,26 +130,30 @@ class Overview(tk.Canvas):
         if battery:
             battery_readings = (battery["soc"], battery["voltage"], battery["current"],
                                 battery["remaining"], len(battery["alarms"]))
-        flow_state = (bool(mppt), readings, battery_readings, fresh, voltage_gap, average)
+        flow_state = (bool(mppt), readings, battery_readings, fresh, voltage_gap, average, warn_gap)
         if resized or flow_state != self.flow_state:
             self.delete("energy-flow")
             first_new_item = len(self.find_all())
             self.draw_flow(start, top, tile, bridge, flow_height, mppt, battery, fresh, voltage_gap, average)
+            if warn_gap:
+                self.create_text(width/2, top+flow_height+(gutter+warning_height)/2,
+                                 text=GAP_WARNING, width=round(span-12), fill=AMBER,
+                                 font=(FONT, -10), justify="center")
             for item in self.find_all()[first_new_item:]:
                 self.addtag_withtag("energy-flow", item)
             self.flow_state = flow_state
 
-        chart_state = (self.chart_mode, self.side_chart)
+        chart_state = (self.chart_mode, warn_gap)
         clock = time.monotonic()
         if resized or chart_state != self.chart_state or clock >= self.next_chart_draw:
             self.delete("energy-charts")
             first_new_item = len(self.find_all())
-            chart_y = top + flow_height + gutter
-            chart_height = content_height - flow_height - gutter
+            chart_y = top + flow_height + gutter + warning_height
+            chart_height = content_height - flow_height - gutter - warning_height
             chart_width = (span - gutter) / 2
             self.chart_images = (
-                self.draw_chart(start, chart_y, chart_width, chart_height, now, self.chart_mode),
-                self.draw_chart(start+chart_width+gutter, chart_y, chart_width, chart_height, now, self.side_chart),
+                self.draw_chart(start, chart_y, chart_width, chart_height, now, "pv"),
+                self.draw_chart(start+chart_width+gutter, chart_y, chart_width, chart_height, now, self.chart_mode),
             )
             for item in self.find_all()[first_new_item:]:
                 self.addtag_withtag("energy-charts", item)
@@ -255,21 +267,22 @@ class Overview(tk.Canvas):
         if h < 90:
             return
         card(self,x,y,w,h)
-        title = {"soc":"Charge history", "bms":"Battery voltage",
-                 "pv":"Solar power", "gap":"Voltage gap"}[mode]
+        title = {"soc":"Charge history", "bms":"Battery voltage", "pv":"Solar power"}[mode]
         label(self,x+16,y+22,title,15,bold=True)
         if mode in ("soc", "bms"):
             self.chart_switch(x+w-109,y+11,"SOC","soc")
             self.chart_switch(x+w-65,y+11,"Voltage","bms")
-        else:
-            self.chart_switch(x+w-102,y+11,"Gap","gap")
-            self.chart_switch(x+w-58,y+11,"Solar","pv")
-        if mode == "gap":
-            points = self.gap_points(now)
-            limit = max(.10,ceil(max((abs(value) for _,value in points),default=0)*10)/10)
-            label(self,x+16,y+42,"MPPT − battery",10,MUTED)
-            return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,BLUE)],now,HISTORY,(-limit,limit),"V",
-                        window="10 min ago",max_gap=8.5,response=2.5)
+        if mode == "pv":
+            points = self.solar_history
+            if not self.error and now-self.mppt_at < 10 and 0x3102 in self.mppt:
+                if not points or points[-1][0] < self.mppt_at:
+                    points = points + [(self.mppt_at, self.mppt[0x3102])]
+            samples = [watts for timestamp, watts in points if now-CHARGE_HISTORY <= timestamp <= now]
+            high = max(30, ceil(max(samples, default=0)/30)*30)
+            label(self,x+16,y+42,"Last 3 days",10,MUTED)
+            label(self,x+w-17,y+43,"W",10,MUTED,anchor="e")
+            return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,AMBER)],now,CHARGE_HISTORY,(0,high),"W",
+                        window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=THREE_DAY_MARKS)
         if mode == "soc":
             points = self.charge_history
             if self.app.last and (not points or points[-1][0] < self.app.stamp):
@@ -279,7 +292,7 @@ class Overview(tk.Canvas):
             high = min(100,max(low+20,ceil((max(samples,default=100)+2)/10)*10))
             label(self,x+16,y+42,"Last 3 days",10,MUTED)
             return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
-                        window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=((1/3,"2d ago"),(2/3,"1d ago")))
+                        window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=THREE_DAY_MARKS)
         if mode == "bms":
             series = [(self.history["bms"], GREEN), (self.history["mppt"], BLUE)]
             samples = [v for points,_ in series for t,v in points if now-HISTORY<=t<=now]
@@ -294,10 +307,6 @@ class Overview(tk.Canvas):
                 voltage = metric(self.mppt[0x3104]-bms["voltage"],"V",2,True)
                 current = metric(self.mppt[0x3105]-bms["current"],"A",1,True)
                 label(self,x+96,y+40,f"Δ {voltage}  ·  {current}",10,MUTED)
-        else:
-            series=[(self.history["pv"],AMBER)]
-            high=max(30,ceil(max((v for t,v in self.history["pv"] if now-HISTORY<=t<=now),default=0)/30)*30)
-            unit,limits,response="W",(0,high),4
         label(self,x+w-17,y+43,unit,10,MUTED,anchor="e")
         first = min((p[0][0] for p,_ in series if p), default=now)
         elapsed = now-first
@@ -307,19 +316,17 @@ class Overview(tk.Canvas):
 
     def chart_switch(self, x, y, text, mode):
         tag = f"chart-{mode}"
-        active = mode in (self.chart_mode, self.side_chart)
-        width = 57 if mode == "bms" else 46 if mode == "pv" else 41
+        active = mode == self.chart_mode
+        width = 57 if mode == "bms" else 41
         card(self,x,y,width,25,fill="#223449" if active else PANEL,outline=GRID,tags=(tag,))
         label(self,x+width/2,y+12.5,text,10,INK if active else MUTED,anchor="center",bold=active,tags=(tag,))
 
     def activate_chart_switch(self, _event):
         tags = self.gettags("current")
-        for mode in ("soc", "bms", "gap", "pv"):
+        for mode in ("soc", "bms"):
             if f"chart-{mode}" in tags:
-                if mode in ("soc", "bms"):
-                    self.chart_mode = mode
-                else:
-                    self.side_chart = mode
+                self.chart_mode = mode
+                self.next_history_refresh = 0
                 self.draw()
                 return
 
