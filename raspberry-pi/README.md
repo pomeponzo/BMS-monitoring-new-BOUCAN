@@ -14,7 +14,7 @@ The BLE target is D0:18:08:01:02:C8. The default BlueZ backend waits for a fresh
 Use `bash install.sh --autostart --direct-ble` on a Pi 4 using the integrated controller if its BlueZ link is unstable. Boucan takes exclusive control of `hci0` while open and hands it back to BlueZ on close. USB input devices and the MPPT serial connection continue to work. In this mode, use **Sync history** in the History view to request an onboard history download.
 
 Live data is saved under ~/.local/share/boucan-battery-monitor/data/monitor-v2.sqlite.
-Both discharge plots are smoothed between measured points, with gaps for missing observations. 24-hour values are minute averages; 60-second values are individual readings. Positive plotted current means discharge. No invented offline data.
+Chart lines are smoothed within each continuous run of readings, with gaps for missing observations. Live readings and stored data are unchanged. The 24-hour discharge plot starts from minute averages, and the 60-second plot starts from individual readings. Positive plotted current means discharge.
 Journal records are read-only and saved persistently; export is from the History view.
 Alarm mapping uses D2 register 0x3A-0x3D byte order documented in https://github.com/fl4p/batmon-ha/blob/master/doc/dev/DALY_PROTOCOL.md. Unknown bits are explicitly identified. Journal parsing follows the Android edition.
 MOS control is manual, confirmed and checked by status readback; no automatic writes. This protocol is not verified on every firmware.

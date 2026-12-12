@@ -43,18 +43,28 @@ def segments(points, max_gap):
 
 
 def smooth_values(points, response):
-    """Apply a time-based forward/backward low-pass filter within one segment."""
+    """Average neighboring samples with symmetric time decay within one segment."""
     if response <= 0 or len(points) < 3:
         return points
-    values = [points[0][1]]
+    past = [(points[0][1], 1.0)]
     for (previous, _), (timestamp, value) in zip(points, points[1:]):
-        weight = exp(-(timestamp - previous) / response)
-        values.append(weight * values[-1] + (1 - weight) * value)
+        decay = exp(-(timestamp - previous) / response)
+        total, weight = past[-1]
+        past.append((value + decay * total, 1 + decay * weight))
+
+    future_total = future_weight = 0.0
+    total, weight = past[-1]
+    result = [(points[-1][0], total / weight)]
     for i in range(len(points) - 2, -1, -1):
-        weight = exp(-(points[i+1][0] - points[i][0]) / response)
-        values[i] = weight * values[i+1] + (1 - weight) * values[i]
-    values[0], values[-1] = points[0][1], points[-1][1]
-    return [(point[0], value) for point, value in zip(points, values)]
+        timestamp, _ = points[i]
+        following, following_value = points[i+1]
+        decay = exp(-(following - timestamp) / response)
+        future_total = decay * (following_value + future_total)
+        future_weight = decay * (1 + future_weight)
+        total, weight = past[i]
+        result.append((timestamp, (total + future_total) / (weight + future_weight)))
+    result.reverse()
+    return result
 
 
 def curve(points, x_scale):
@@ -73,7 +83,7 @@ def curve(points, x_scale):
     tangents.append(slopes[-1])
     result = []
     for i, ((x, y), (_, next_y), step) in enumerate(zip(points, points[1:], steps)):
-        count = max(2, min(32, ceil(step * x_scale / 2)))
+        count = max(1, min(32, ceil(step * x_scale / 2)))
         for k in range(count):
             u = k/count
             u2, u3 = u*u, u*u*u
