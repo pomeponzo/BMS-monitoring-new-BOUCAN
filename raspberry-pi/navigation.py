@@ -254,6 +254,19 @@ class Navigation(tk.Frame):
             self.anchor_tools.grid_remove()
             self.host.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12)
 
+    def clear_stale_start_check(self):
+        # OpenCPN 5.10.2 writes this marker on startup and removes it on a normal exit.
+        marker = Path.home() / ".opencpn" / "startcheck.dat"
+        try:
+            if marker.is_symlink() or marker.read_bytes() != b"Internal opencpn use\n":
+                return
+            running = subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), "opencpn"],
+                                     capture_output=True, timeout=2)
+            if running.returncode == 1:
+                marker.unlink(missing_ok=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     def launch_opencpn(self, command):
         env = dict(os.environ, GDK_BACKEND="x11")
         pass_fds = []
@@ -270,12 +283,15 @@ class Navigation(tk.Frame):
         anchor = library.with_name("opencpn_anchor_5_10_2.so")
         peer = None
         self.close_anchor_socket()
-        if anchor.is_file() and os.path.realpath(command) == "/usr/bin/opencpn":
+        if os.path.realpath(command) == "/usr/bin/opencpn":
             version = subprocess.run(
                 ["dpkg-query", "-W", "-f=${Version}", "opencpn"], check=False,
                 capture_output=True, text=True, timeout=2
             ).stdout.strip().split(":")[-1]
-            if version.startswith("5.10.2+dfsg-"):
+            supported = version.startswith("5.10.2+dfsg-")
+            if supported and self.process is None:
+                self.clear_stale_start_check()
+            if supported and anchor.is_file():
                 self.anchor_socket, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
                 self.anchor_socket.setblocking(False)
                 env["BOUCAN_ORIGINAL_PRELOAD"] = os.environ.get("LD_PRELOAD", "")

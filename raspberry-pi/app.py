@@ -134,7 +134,7 @@ class HeaderAction(CanvasControl):
 class FolderTab(CanvasControl):
     def __init__(self, parent, name, command):
         self.appearance = (False, False)
-        self.normal_width = 122 if name == "Navigation" else 98
+        self.normal_width = {"Navigation": 122, "Electricity": 114}.get(name, 98)
         super().__init__(parent, name, command, self.normal_width, 43)
 
     def set_appearance(self, active, alarm):
@@ -237,9 +237,9 @@ class App:
         tk.Misc.tkraise(self.exit_button, top)
         tk.Misc.tkraise(self.fullscreen_button, top)
         tk.Misc.tkraise(self.wifi, top)
-        self.active_tab = "Battery"
+        self.active_tab = None
         self.tabs = {}
-        for name in ("Battery", "Navigation", "Anchor", "Weather"):
+        for name in ("Anchor", "Navigation", "Weather", "Electricity"):
             button = FolderTab(top, name, lambda tab=name: self.show_tab(tab))
             button.pack(side="left", anchor="s", padx=(0, 4))
             self.tabs[name] = button
@@ -249,7 +249,6 @@ class App:
         self.weather = Weather(root, DATA / "grib")
         self.navigation_metrics = NavigationPowerCard(root, self.navigation.readouts)
         top.bind("<Configure>", self.resize_header)
-        self.update_tabs()
         energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
         energy_tools.pack(side="bottom", fill="x")
         self.view_button = self.btn(energy_tools, "Battery details", self.switch_view)
@@ -302,6 +301,7 @@ class App:
         self.var(right,"journal","History · offline",MUTED,10).pack(anchor="w",pady=3)
         from transport import Worker
         self.worker=Worker(self.q);self.worker.start()
+        self.show_tab("Anchor")
         self.tick()
         root.after(350, self.confirm_startup_fullscreen, 8)
 
@@ -367,7 +367,7 @@ class App:
             self.mos_readout.pack(anchor="w", pady=(6, 2), before=self.alarm_label)
             self.energy.pack(in_=self.navigation.energy_panel, fill="both", expand=True)
             self.energy.lift(self.navigation)
-        elif name == "Battery":
+        elif name == "Electricity":
             self.settings_button.pack(side="left", padx=4, before=self.history_button)
             self.mos_readout.pack_forget()
             self.mos_controls.pack(fill="x", pady=(6, 2), before=self.alarm_label)
@@ -394,7 +394,7 @@ class App:
         if self.active_tab != "Navigation":
             return
         width = min(self.navigation_metrics.winfo_reqwidth(), self.root.winfo_width() - 24)
-        left = self.tabs["Weather"].winfo_rootx() + self.tabs["Weather"].winfo_width()
+        left = self.tabs["Electricity"].winfo_rootx() + self.tabs["Electricity"].winfo_width()
         right = self.wifi.winfo_rootx()
         if right - left >= width + 12:
             x = (left + right - width) // 2
@@ -433,7 +433,7 @@ class App:
     def btn(self,parent,text,command):
         return tk.Button(parent,text=text,command=command,bg=GRID,fg=INK,activebackground=GREEN,activeforeground=BG,relief="flat",padx=8,pady=5,font=(FONT,-12,"bold"),disabledforeground=MUTED,highlightthickness=0,cursor="hand2")
     def confirm(self,key):
-        if self.active_tab != "Battery" or self.pending or not self.link or not self.last or time.time()-self.stamp>8:return
+        if self.active_tab != "Electricity" or self.pending or not self.link or not self.last or time.time()-self.stamp>8:return
         enabled=not self.last[key]
         action=("Enable" if enabled else "Disable")+" "+key
         impact = "" if enabled else ("\nCharging may stop." if key == "charge" else "\nConnected loads may lose power.")
