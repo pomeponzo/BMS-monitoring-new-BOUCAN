@@ -93,6 +93,48 @@ class Plot(tk.Canvas):
                                 window="24 hr ago" if long_view else "60 sec ago",
                                 max_gap=150 if long_view else 8.5,response=140 if long_view else 2.2)
 
+class FolderTab(tk.Canvas):
+    def __init__(self, parent, name, command):
+        super().__init__(parent, width=122 if name == "Navigation" else 98, height=43,
+                         bg=PANEL, highlightthickness=0, bd=0, takefocus=True, cursor="hand2")
+        self.name = name
+        self.command = command
+        self.appearance = (False, False)
+        self.bind("<Configure>", self.draw)
+        self.bind("<FocusIn>", self.draw)
+        self.bind("<FocusOut>", self.draw)
+        self.bind("<Button-1>", lambda event: self.focus_set())
+        self.bind("<ButtonRelease-1>", self.release)
+        self.bind("<Return>", lambda event: self.command())
+        self.bind("<space>", lambda event: self.command())
+
+    def release(self, event):
+        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self.command()
+
+    def set_appearance(self, active, alarm):
+        if self.appearance != (active, alarm):
+            self.appearance = (active, alarm)
+            self.draw()
+
+    def draw(self, _event=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 20:
+            return
+        self.delete("all")
+        active, alarm = self.appearance
+        accent = RED if alarm else GREEN
+        focused = self.focus_get() == self
+        border = accent if active or alarm or focused else GRID
+        edge = (1, h, 1, 13, 3, 8, 7, 4, 12, 2,
+                w-12, 2, w-7, 4, w-3, 8, w-1, 13, w-1, h)
+        self.create_polygon(edge, fill=BG if active else "#172433")
+        self.create_line(edge, fill=border, width=2 if active else 1, joinstyle="round")
+        if not active:
+            self.create_line(0, h-1, w, h-1, fill=GRID)
+        label(self, w/2, h/2+1, self.name, 16, RED if alarm else INK if active else MUTED,
+              anchor="center", bold=True)
+
 class App:
     def __init__(self,root):
         self.root=root
@@ -117,28 +159,33 @@ class App:
         style.configure("TEntry",fieldbackground=PANEL,foreground=INK,insertcolor=INK,padding=5)
         style.configure("TCombobox",fieldbackground=PANEL,foreground=INK,padding=4)
         style.map("TCombobox",fieldbackground=[("readonly",PANEL)],foreground=[("readonly",INK)])
-        header=tk.Frame(root,bg=BG,height=66)
+        header=tk.Frame(root,bg=PANEL,height=67)
         header.pack(fill="x")
-        tk.Frame(root,bg=GRID,height=1).pack(fill="x")
-        top=tk.Frame(header,bg=BG)
-        top.place(relx=.5,rely=.5,anchor="center",width=1480)
+        tk.Frame(header,bg=GRID,height=1).place(relx=0,rely=1,anchor="sw",relwidth=1)
+        top=tk.Frame(header,bg=PANEL)
+        top.place(relx=.5,anchor="n",width=1480,relheight=1)
         header.bind("<Configure>",lambda event:top.place_configure(width=min(1480,max(1,event.width-40))))
-        self.brand_image = sailboat_mark(top)
-        tk.Label(top, image=self.brand_image, bg=BG, borderwidth=0).pack(side="left", padx=(0, 8))
-        self.lbl(top,"Boucan",INK,22,bold=True).pack(side="left")
-        self.btn(top,"Quit",self.close).pack(side="right",padx=3)
-        self.fullscreen_button = self.btn(top, "Full screen", self.toggle_fullscreen)
+        tk.Frame(top,bg=GRID,height=1).place(relx=0,rely=1,anchor="sw",relwidth=1)
+        brand=tk.Frame(top,bg=PANEL)
+        brand.pack(side="left",padx=(0,24))
+        self.brand_image = sailboat_mark(brand)
+        tk.Label(brand, image=self.brand_image, bg=PANEL, borderwidth=0).pack(side="left", padx=(0, 8))
+        self.lbl(brand,"Boucan",INK,22,PANEL,bold=True).pack(side="left")
+        actions=tk.Frame(top,bg=PANEL)
+        actions.pack(side="right")
+        self.btn(actions,"Quit",self.close).pack(side="right",padx=3)
+        self.fullscreen_button = self.btn(actions, "Full screen", self.toggle_fullscreen)
         self.fullscreen_button.pack(side="right", padx=3)
         self.active_tab = "Battery"
         self.tabs = {}
         for name in ("Battery", "Navigation", "Anchor"):
-            button = self.btn(top, name, lambda tab=name: self.show_tab(tab))
-            button.pack(side="left", padx=(20, 4) if name == "Battery" else 4)
+            button = FolderTab(top, name, lambda tab=name: self.show_tab(tab))
+            button.pack(side="left", anchor="s", padx=(0, 4))
             self.tabs[name] = button
-        self.tabs["Battery"].configure(bg=INK, fg=BG)
         self.energy = tk.Frame(root, bg=BG)
         self.energy.pack(fill="both", expand=True)
         self.navigation = Navigation(root)
+        self.update_tabs()
         energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
         energy_tools.pack(side="bottom", fill="x")
         self.view_button = self.btn(energy_tools, "Battery details", self.switch_view)
@@ -222,8 +269,12 @@ class App:
             self.mos_readout.pack_forget()
             self.mos_controls.pack(fill="x", pady=(6, 2), before=self.alarm_label)
             self.energy.pack(fill="both", expand=True)
-        for tab, button in self.tabs.items():
-            button.configure(bg=INK if tab == name else GRID, fg=BG if tab == name else INK)
+        self.update_tabs()
+
+    def update_tabs(self):
+        for name, tab in self.tabs.items():
+            tab.set_appearance(name == self.active_tab,
+                               name == "Anchor" and self.navigation.anchor_state == "alarm")
 
     def switch_view(self):
         self.last_draw = 0
@@ -322,12 +373,11 @@ class App:
                 self.plot24.draw(self.day, now)
                 self.day_plot_size = plot_size
         self.overview.poll(overview_visible)
+        previous_anchor_state = self.navigation.anchor_state
         if self.navigation.poll_anchor():
             self.show_tab("Anchor")
-            self.tabs["Anchor"].configure(bg=RED, fg=BG)
-        elif self.navigation.anchor_state != "alarm" and self.tabs["Anchor"].cget("bg") == RED:
-            self.tabs["Anchor"].configure(bg=INK if self.active_tab == "Anchor" else GRID,
-                                          fg=BG if self.active_tab == "Anchor" else INK)
+        if self.navigation.anchor_state != previous_anchor_state:
+            self.update_tabs()
         if now - self.last_draw >= 1.0:
             self.last_draw=now
             if overview_visible:

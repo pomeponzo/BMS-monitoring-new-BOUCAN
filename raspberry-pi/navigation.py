@@ -11,7 +11,7 @@ import tempfile
 import time
 import tkinter as tk
 
-from visuals import AMBER, BG, FONT, GREEN, GRID, INK, MUTED, PANEL, RED
+from visuals import AMBER, BG, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED
 
 
 class Pinch:
@@ -98,26 +98,56 @@ class Navigation(tk.Frame):
     def build_anchor_panel(self):
         self.energy_panel = tk.Frame(self, bg=BG)
 
-        self.anchor_tools = tk.Frame(self, bg=PANEL, padx=10, pady=7)
+        self.anchor_tools = tk.Frame(self, bg=PANEL, padx=12, pady=9, highlightthickness=1,
+                                     highlightbackground=GRID, highlightcolor=GRID)
+        heading = tk.Frame(self.anchor_tools, bg=PANEL)
+        heading.pack(fill="x", pady=(0, 7))
+        icon = tk.Canvas(heading, width=28, height=28, bg=HERO, highlightthickness=0)
+        icon.pack(side="left", padx=(0, 8))
+        icon.create_oval(11, 4, 17, 10, outline=GREEN, width=2)
+        icon.create_line(14, 10, 14, 23, fill=GREEN, width=2)
+        icon.create_line(10, 13, 18, 13, fill=GREEN, width=2, capstyle="round")
+        icon.create_line(6, 15, 7, 20, 14, 24, 21, 20, 22, 15,
+                         fill=GREEN, width=2, smooth=True, capstyle="round")
+        tk.Label(heading, text="Anchor Watch", bg=PANEL, fg=INK,
+                 font=(FONT, -16, "bold")).pack(side="left")
+        self.anchor_caption = tk.Label(heading, text="Waiting for OpenCPN", bg=PANEL, fg=MUTED,
+                                       font=(FONT, -12), justify="right", anchor="e")
+        self.anchor_caption.pack(side="right", fill="x", expand=True, padx=(10, 0))
+        heading.bind("<Configure>", lambda event: self.anchor_caption.configure(
+            wraplength=max(65, event.width-163)))
+
         settings = tk.Frame(self.anchor_tools, bg=PANEL)
         settings.pack(fill="x")
-        tk.Label(settings, text="Radius (m)", bg=PANEL, fg=INK, font=(FONT, -12)).pack(side="left")
+        tk.Label(settings, text="Radius (m)", bg=PANEL, fg=MUTED,
+                 font=(FONT, -12, "bold")).pack(side="left")
         self.radius_input = tk.StringVar(self, "50")
-        tk.Entry(settings, textvariable=self.radius_input, width=5, bg=BG, fg=INK,
-                 insertbackground=INK, font=(FONT, -15)).pack(side="left", padx=6, ipady=4)
+        tk.Entry(settings, textvariable=self.radius_input, width=5, justify="center", bg=BG, fg=INK,
+                 insertbackground=GREEN, font=(FONT, -15, "bold"), relief="flat", bd=0,
+                 highlightthickness=1, highlightbackground=GRID,
+                 highlightcolor=GREEN).pack(side="left", padx=(8, 10), ipady=7)
+        self.radius_buttons = {}
         for radius in (25, 50, 100):
-            tk.Button(settings, text=str(radius), command=lambda value=radius: self.radius_input.set(str(value)),
-                      bg=GRID, fg=INK, relief="flat", font=(FONT, -13, "bold"),
-                      padx=5, pady=8).pack(side="left", expand=True, fill="x", padx=2)
+            preset = tk.Button(settings, text=str(radius), command=lambda value=radius: self.radius_input.set(str(value)),
+                               activebackground=HERO, activeforeground=GREEN, relief="flat", bd=0,
+                               font=(FONT, -14, "bold"), highlightthickness=1,
+                               highlightcolor=GREEN, cursor="hand2", padx=5, pady=7)
+            preset.pack(side="left", expand=True, fill="x", padx=(0, 4))
+            self.radius_buttons[str(radius)] = preset
+        self.radius_input.trace_add("write", self.style_radius_presets)
+        self.style_radius_presets()
         self.anchor_button = tk.Button(self.anchor_tools, text="Arm Anchor Watch", command=self.change_anchor,
-                                       bg=GREEN, fg=BG, disabledforeground=MUTED, relief="flat",
-                                       font=(FONT, -16, "bold"), pady=8, state="disabled")
-        self.anchor_button.pack(fill="x", pady=(6, 0))
-        self.anchor_caption = tk.Label(self.anchor_tools, text="Waiting for OpenCPN", bg=PANEL, fg=MUTED,
-                                       font=(FONT, -11), anchor="w", justify="left")
-        self.anchor_caption.pack(fill="x", pady=(4, 0))
-        self.anchor_tools.bind("<Configure>", lambda event: self.anchor_caption.configure(
-            wraplength=max(1, event.width-20)))
+                                       bg=GRID, fg=BG, disabledforeground=MUTED, relief="flat", bd=0,
+                                       highlightthickness=1, highlightbackground=GRID, highlightcolor=INK,
+                                       font=(FONT, -16, "bold"), cursor="hand2", pady=9, state="disabled")
+        self.anchor_button.pack(fill="x", pady=(8, 0))
+
+    def style_radius_presets(self, *_):
+        selected = self.radius_input.get().strip()
+        for radius, button in self.radius_buttons.items():
+            button.configure(bg=HERO if radius == selected else BG,
+                             fg=GREEN if radius == selected else INK,
+                             highlightbackground=GREEN if radius == selected else GRID)
 
     def set_anchor_layout(self, enabled):
         self.anchor_mode = enabled
@@ -255,15 +285,18 @@ class Navigation(tk.Frame):
         elif state == "external":
             status = "An Anchor Watch is already active in OpenCPN."
         elif live:
-            status = "Uses the current boat GPS position." if self.anchor_gps else "Waiting for a valid GPS fix."
+            status = "" if self.anchor_gps else "Waiting for a valid GPS fix."
         else:
             status = "Waiting for OpenCPN" if self.process is None else "Anchor Watch unavailable"
         if now < self.anchor_error_until and state != "alarm":
             status = self.anchor_error
         button_state = "normal" if live and not self.anchor_pending and (armed or (state == "idle" and self.anchor_gps)) else "disabled"
+        button_color = GRID if button_state == "disabled" else RED if attention else AMBER if armed else GREEN
         for widget, values in (
-            (self.anchor_caption, {"text": status, "fg": RED if attention else MUTED}),
-            (self.anchor_button, {"text": "Stop Anchor Watch" if armed else "Arm Anchor Watch", "state": button_state}),
+            (self.anchor_caption, {"text": status, "fg": RED if attention else GREEN if armed else MUTED}),
+            (self.anchor_button, {"text": "Stop Anchor Watch" if armed else "Arm Anchor Watch",
+                                  "state": button_state, "bg": button_color, "activebackground": button_color,
+                                  "activeforeground": BG, "highlightbackground": button_color}),
         ):
             for key, value in values.items():
                 if widget.cget(key) != value:
