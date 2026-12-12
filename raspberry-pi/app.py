@@ -8,6 +8,7 @@ from collections import deque
 from navigation import Navigation
 from overview import CHARGE_BUCKET, CHARGE_HISTORY, Overview
 from solar_transport import SolarWorker
+from weather import Weather, WifiIndicator
 
 from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, label, plot, sailboat_mark
 
@@ -133,7 +134,8 @@ class HeaderAction(CanvasControl):
 class FolderTab(CanvasControl):
     def __init__(self, parent, name, command):
         self.appearance = (False, False)
-        super().__init__(parent, name, command, 122 if name == "Navigation" else 98, 43)
+        self.normal_width = 122 if name == "Navigation" else 98
+        super().__init__(parent, name, command, self.normal_width, 43)
 
     def set_appearance(self, active, alarm):
         if self.appearance != (active, alarm):
@@ -220,25 +222,31 @@ class App:
         brand.pack(side="left",padx=(0,24))
         self.brand_image = sailboat_mark(brand)
         tk.Label(brand, image=self.brand_image, bg=PANEL, borderwidth=0).pack(side="left", padx=(0, 8))
-        self.lbl(brand,"Boucan",INK,22,PANEL,bold=True).pack(side="left")
+        self.brand_name = self.lbl(brand,"Boucan",INK,22,PANEL,bold=True)
+        self.brand_name.pack(side="left")
+        self.compact_header = False
         self.exit_button = HeaderAction(header, "Exit", self.close, RED, width=66)
         self.exit_button.place(in_=top, relx=1, rely=.5, anchor="e")
         self.fullscreen_button = HeaderAction(header, "Windowed", self.toggle_fullscreen, GREEN, width=116)
         self.fullscreen_button.place(in_=top, relx=1, rely=.5, x=-74, anchor="e")
+        self.wifi = WifiIndicator(header)
+        self.wifi.place(in_=top, relx=1, rely=.5, x=-198, anchor="e")
         tk.Misc.tkraise(self.exit_button, top)
         tk.Misc.tkraise(self.fullscreen_button, top)
+        tk.Misc.tkraise(self.wifi, top)
         self.set_fullscreen(True)
         self.active_tab = "Battery"
         self.tabs = {}
-        for name in ("Battery", "Navigation", "Anchor"):
+        for name in ("Battery", "Navigation", "Anchor", "Weather"):
             button = FolderTab(top, name, lambda tab=name: self.show_tab(tab))
             button.pack(side="left", anchor="s", padx=(0, 4))
             self.tabs[name] = button
         self.energy = tk.Frame(root, bg=BG)
         self.energy.pack(fill="both", expand=True)
         self.navigation = Navigation(root)
+        self.weather = Weather(root, DATA / "grib")
         self.navigation_metrics = NavigationPowerCard(root, self.navigation.readouts)
-        top.bind("<Configure>", lambda event: root.after_idle(self.position_navigation_metrics))
+        top.bind("<Configure>", self.resize_header)
         self.update_tabs()
         energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
         energy_tools.pack(side="bottom", fill="x")
@@ -306,13 +314,17 @@ class App:
         self.active_tab = name
         self.last_draw = 0
         self.energy.pack_forget()
+        self.weather.pack_forget()
         if name in ("Navigation", "Anchor"):
             self.navigation.set_anchor_layout(name == "Anchor")
             self.navigation.pack(fill="both", expand=True, pady=(8, 0))
             self.navigation.open()
         else:
             self.navigation.hide()
-        if name == "Anchor":
+        if name == "Weather":
+            self.weather.pack(fill="both", expand=True)
+            self.navigation.open(background=True)
+        elif name == "Anchor":
             self.settings_button.pack_forget()
             self.mos_controls.pack_forget()
             self.mos_readout.pack(anchor="w", pady=(6, 2), before=self.alarm_label)
@@ -329,12 +341,24 @@ class App:
         else:
             self.navigation_metrics.place_forget()
 
+    def resize_header(self, event):
+        compact = event.width < 900
+        if compact != self.compact_header:
+            self.compact_header = compact
+            if compact:
+                self.brand_name.pack_forget()
+            else:
+                self.brand_name.pack(side="left")
+            for tab in self.tabs.values():
+                tab.configure(width=tab.normal_width - 16 if compact else tab.normal_width)
+        self.root.after_idle(self.position_navigation_metrics)
+
     def position_navigation_metrics(self):
         if self.active_tab != "Navigation":
             return
         width = min(self.navigation_metrics.winfo_reqwidth(), self.root.winfo_width() - 24)
-        left = self.tabs["Anchor"].winfo_rootx() + self.tabs["Anchor"].winfo_width()
-        right = self.fullscreen_button.winfo_rootx()
+        left = self.tabs["Weather"].winfo_rootx() + self.tabs["Weather"].winfo_width()
+        right = self.wifi.winfo_rootx()
         if right - left >= width + 12:
             x = (left + right - width) // 2
             y = 18
@@ -403,6 +427,7 @@ class App:
         self.set("mos_status", "   ".join(mos_status))
     def tick(self):
         now=time.time()
+        self.wifi.poll()
         try:
             while True:
                 kind,val=self.q.get_nowait()
@@ -454,6 +479,8 @@ class App:
             self.show_tab("Anchor")
         if self.navigation.anchor_state != previous_anchor_state:
             self.update_tabs()
+        if self.active_tab == "Weather":
+            self.weather.update_position(self.navigation.gps_position)
         if now - self.last_draw >= 1.0:
             self.last_draw=now
             if overview_visible:

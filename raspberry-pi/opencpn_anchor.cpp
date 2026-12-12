@@ -109,9 +109,10 @@ void status()
     char message[128];
     const bool fix = valid_fix();
     const double missing = std::numeric_limits<double>::quiet_NaN();
-    std::snprintf(message, sizeof message, "STATE %u %s %ld %.6f %.6f %u",
+    std::snprintf(message, sizeof message, "STATE %u %s %ld %.6f %.6f %u %.6f %.6f",
                   fix ? 1u : 0u, state, radius, fix && gSog >= 0 ? gSog : missing,
-                  fix && gCog >= 0 && gCog <= 360 ? gCog : missing, drew_route && g_brouteCreating ? 1u : 0u);
+                  fix && gCog >= 0 && gCog <= 360 ? gCog : missing, drew_route && g_brouteCreating ? 1u : 0u,
+                  fix ? gLat : missing, fix ? gLon : missing);
     reply(message);
 }
 

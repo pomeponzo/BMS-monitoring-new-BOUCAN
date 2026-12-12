@@ -103,6 +103,7 @@ class Navigation(tk.Frame):
         self.chart_split = 0
         self.gps = GPSHistory()
         self.gps_live = False
+        self.gps_position = None
         self.gps_draw_due = 0
         self.route_active = False
         self.power_card_bounds = None
@@ -116,6 +117,7 @@ class Navigation(tk.Frame):
         self.retry = tk.Button(self.message, text="Retry", command=self.open,
                                bg=GRID, fg=INK, relief="flat", padx=12, pady=5)
         self.process = None
+        self.background = False
         self.display = None
         self.timer = None
         self.started = 0
@@ -308,6 +310,7 @@ class Navigation(tk.Frame):
         self.anchor_pending = False
         self.anchor_gps = False
         self.gps_live = False
+        self.gps_position = None
         self.gps_draw_due = 0
         self.layout_mode = None
         self.chart_split = 0
@@ -362,12 +365,13 @@ class Navigation(tk.Frame):
                         self.anchor_gps, self.anchor_radius = gps == "1", int(radius)
                         self.anchor_last = now
                         if navigation:
-                            sog, cog, route_active = navigation
+                            sog, cog, route_active, *position = navigation
                             if not self.gps.samples or now - self.gps.samples[-1][0] >= .5 or gps == "0":
                                 self.gps.update(now, float(sog), float(cog))
                             self.gps_live = self.anchor_gps
                             self.gps_draw_due = 0
                             self.route_active = route_active == "1"
+                            self.gps_position = tuple(map(float, position)) if self.anchor_gps and len(position) == 2 else None
                     elif message.startswith("LAYOUT "):
                         _, mode, split = message.split()
                         self.layout_mode = int(mode)
@@ -423,7 +427,8 @@ class Navigation(tk.Frame):
                     widget.configure(**{key: value})
         return state == "alarm" and previous != "alarm"
 
-    def open(self):
+    def open(self, *, background=False):
+        self.background = background
         if self.window is not None:
             self.watch_window()
             return
@@ -491,7 +496,7 @@ class Navigation(tk.Frame):
         if self.timer is not None:
             self.after_cancel(self.timer)
             self.timer = None
-        if not self.winfo_manager():
+        if not self.background and not self.winfo_manager():
             return
         if self.process.poll() is not None:
             self.window = None
@@ -530,7 +535,7 @@ class Navigation(tk.Frame):
         now = time.monotonic()
         if self.multitouch:
             self.block_context_for(3)
-        if (self.window is not None and self.touch is None and now >= self.next_touch_probe
+        if (not self.background and self.window is not None and self.touch is None and now >= self.next_touch_probe
                 and os.environ.get("BOUCAN_PINCH_SCROLL", "1") == "1"):
             self.next_touch_probe = now + 5
             try:
@@ -543,7 +548,7 @@ class Navigation(tk.Frame):
 
     def resize(self, _event=None):
         self.place_instruments()
-        if self.window is not None:
+        if self.window is not None and not self.background:
             self.window.configure(width=max(1, self.host.winfo_width()),
                                   height=max(1, self.host.winfo_height()), border_width=0)
             self.display.flush()
@@ -674,6 +679,7 @@ class Navigation(tk.Frame):
         self.display.flush()
 
     def hide(self):
+        self.background = False
         self.stop_touch()
         self.next_touch_probe = 0
         if self.timer is not None:

@@ -20,13 +20,17 @@ sudo apt-get install -y python3 python3-venv python3-tk bluez
 if $navigation; then
     sudo apt-get install -y opencpn gcc
 fi
+if $navigation || [[ -f "$HOME/.local/share/boucan-battery-monitor/app/opencpn_anchor_5_10_2.so" ]]; then
+    sudo apt-get install -y --no-install-recommends libeccodes-tools
+fi
 if systemctl is-active --quiet "$direct_unit"; then
     sudo systemctl stop "$direct_unit"
 fi
 sudo systemctl enable --now bluetooth
 dest="$HOME/.local/share/boucan-battery-monitor/app"
 mkdir -p "$dest" "$HOME/.local/bin" "$HOME/.local/share/applications"
-cp app.py protocol.py transport.py bumble_transport.py overview.py visuals.py mppt.py solar_transport.py navigation.py requirements.txt "$dest/"
+cp app.py protocol.py transport.py bumble_transport.py overview.py visuals.py mppt.py solar_transport.py navigation.py \
+    weather.py natural-earth-land.json.gz requirements.txt "$dest/"
 python3 -m venv "$dest/.venv"
 "$dest/.venv/bin/pip" install -r "$dest/requirements.txt"
 if $navigation && ! "$dest/.venv/bin/pip" install --only-binary=:all: 'evdev>=1.9,<2'; then
