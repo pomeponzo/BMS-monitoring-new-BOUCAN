@@ -173,9 +173,10 @@ class App:
         self.lbl(brand,"Boucan",INK,22,PANEL,bold=True).pack(side="left")
         actions=tk.Frame(top,bg=PANEL)
         actions.pack(side="right")
-        self.btn(actions,"Quit",self.close).pack(side="right",padx=3)
-        self.fullscreen_button = self.btn(actions, "Full screen", self.toggle_fullscreen)
-        self.fullscreen_button.pack(side="right", padx=3)
+        self.header_action(actions, "Exit", self.close, RED, width=5).pack(side="right")
+        self.fullscreen_button = self.header_action(actions, "Windowed", self.toggle_fullscreen, GREEN, width=10)
+        self.fullscreen_button.pack(side="right", padx=(0, 8))
+        self.set_fullscreen(True)
         self.active_tab = "Battery"
         self.tabs = {}
         for name in ("Battery", "Navigation", "Anchor"):
@@ -275,6 +276,12 @@ class App:
         for name, tab in self.tabs.items():
             tab.set_appearance(name == self.active_tab,
                                name == "Anchor" and self.navigation.anchor_state == "alarm")
+
+    def header_action(self, parent, text, command, accent, width):
+        return tk.Button(parent, text=text, command=command, width=width, bg=BG,
+                         fg=INK if accent == GREEN else accent, activebackground=accent, activeforeground=BG,
+                         font=(FONT, -14, "bold"), relief="flat", bd=0, padx=6, pady=7,
+                         highlightthickness=1, highlightbackground=GRID, highlightcolor=accent, cursor="hand2")
 
     def switch_view(self):
         self.last_draw = 0
@@ -448,7 +455,7 @@ class App:
         tree.bind("<Double-1>",details);refresh("All")
     def close(self):
         if self.navigation.anchor_state in ("armed", "alarm", "external") and not messagebox.askyesno(
-            "Anchor Watch active", "Quit Boucan? The Anchor Watch will stop monitoring while OpenCPN is closed.",
+            "Anchor Watch active", "Exit Boucan? The Anchor Watch will stop monitoring while OpenCPN is closed.",
             parent=self.root
         ):
             return
