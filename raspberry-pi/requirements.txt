@@ -2,3 +2,4 @@ bleak>=0.22,<3
 minimalmodbus>=2.1,<3
 bumble==0.0.236
 Pillow>=11.3,<14
+python-xlib>=0.33,<1; sys_platform == "linux"

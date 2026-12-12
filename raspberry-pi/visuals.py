@@ -29,6 +29,23 @@ def card(canvas, x, y, width, height, *, fill=PANEL, outline=GRID, tags=()):
     return canvas.create_rectangle(x, y, x+width, y+height, fill=fill, outline=outline, tags=tags)
 
 
+def sailboat_mark(master):
+    scale = 4
+    mark = Image.new("RGBA", (24*scale, 24*scale))
+    draw = ImageDraw.Draw(mark)
+
+    def paint(points, color):
+        draw.polygon([(round(x*scale), round(y*scale)) for x, y in points], fill=color)
+
+    paint([(11.6,2), (10.9,6), (10.7,9.2), (11,12.3), (11.8,15.2),
+           (3.8,15.9), (5.5,13.8), (7.1,11.3), (9.1,7.4)], GREEN)
+    paint([(13,4.5), (14.5,6.7), (16.5,9), (18.9,11.5), (21.3,13.8),
+           (14.1,14.8), (13.5,12.5), (13.2,9.8)], "#b1f9d2")
+    paint([(2,17.9), (6.7,17.8), (11.9,17.5), (17.5,16.7), (22.6,15.4),
+           (20.5,18.2), (18.5,19.8), (15.9,20.7), (9.9,21.1), (6.7,20.9), (4.4,20)], GREEN)
+    return ImageTk.PhotoImage(mark.resize((24,24), Image.Resampling.LANCZOS), master=master)
+
+
 def segments(points, max_gap):
     current = []
     for point in points:

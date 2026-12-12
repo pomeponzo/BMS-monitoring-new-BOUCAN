@@ -1,0 +1,342 @@
+"""Host the OpenCPN desktop window and translate touchscreen pinch to chart zoom."""
+import math
+import os
+import shutil
+import subprocess
+import time
+import tkinter as tk
+
+from visuals import AMBER, BG, FONT, GREEN, GRID, INK, MUTED, PANEL
+
+
+class Pinch:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.pair = None
+        self.distance = 0
+        self.last_step = float("-inf")
+
+    def step(self, contacts, now):
+        if len(contacts) != 2:
+            self.reset()
+            return 0
+        pair = tuple(contacts)
+        (x1, y1), (x2, y2) = contacts.values()
+        distance = math.hypot(x2-x1, y2-y1)
+        if pair != self.pair or min(self.distance, distance) < 12:
+            self.pair, self.distance = pair, distance
+            return 0
+        factor = distance / self.distance
+        if now-self.last_step < 0.12 or 1/1.18 < factor < 1.18:
+            return 0
+        self.distance = distance
+        self.last_step = now
+        return 1 if factor >= 1.18 else -1
+
+
+class Navigation(tk.Frame):
+    def __init__(self, parent):
+        super().__init__(parent, bg=BG)
+        footer = tk.Frame(self, bg=BG)
+        footer.pack(side="bottom", fill="x")
+        metrics = tk.Frame(footer, bg=PANEL, padx=12, pady=6)
+        metrics.pack(side="left", padx=12, pady=5)
+        self.readouts = {}
+        for column, (key, caption, color) in enumerate((
+            ("solar", "Solar", AMBER), ("soc", "Battery", GREEN), ("current", "Net current", GREEN),
+        )):
+            field = tk.Frame(metrics, bg=PANEL)
+            field.grid(row=0, column=column, padx=(0, 14) if column < 2 else 0)
+            tk.Label(field, text=caption, bg=PANEL, fg=MUTED, font=(FONT, -11)).pack(side="left")
+            reading = tk.StringVar(self, "–")
+            self.readouts[key] = reading
+            tk.Label(field, textvariable=reading, bg=PANEL, fg=color,
+                     font=(FONT, -14, "bold")).pack(side="left", padx=(5, 0))
+        self.host = tk.Frame(self, bg=PANEL, highlightthickness=0)
+        self.host.pack(fill="both", expand=True, padx=12)
+        self.host.bind("<Configure>", self.resize)
+        self.message = tk.Frame(self.host, bg=PANEL)
+        self.status = tk.StringVar(self, "Starting OpenCPN…")
+        tk.Label(self.message, textvariable=self.status, bg=PANEL, fg=INK,
+                 font=(FONT, -14), wraplength=400, justify="center").pack(pady=(0, 10))
+        self.retry = tk.Button(self.message, text="Retry", command=self.open,
+                               bg=GRID, fg=INK, relief="flat", padx=12, pady=5)
+        self.process = None
+        self.display = None
+        self.window = None
+        self.timer = None
+        self.started = 0
+        self.touch = None
+        self.next_touch_probe = 0
+        self.evdev = None
+        self.contacts = {}
+        self.slot = 0
+        self.pinch = Pinch()
+
+    def update_readouts(self, solar, battery):
+        values = {
+            "solar": f"{solar:.0f} W" if solar is not None else "–",
+            "soc": f"{battery['soc']:.1f}%" if battery else "–",
+            "current": f"{battery['current']:+.1f} A" if battery else "–",
+        }
+        for key, value in values.items():
+            if self.readouts[key].get() != value:
+                self.readouts[key].set(value)
+
+    def open(self):
+        if self.window is not None:
+            self.watch_window()
+            return
+        self.message.place(relx=.5, rely=.5, anchor="center")
+        self.retry.pack_forget()
+        self.status.set("Starting OpenCPN…")
+        try:
+            from Xlib import X, display
+
+            if self.display is None:
+                self.display = display.Display()
+            self.X = X
+            self.root_window = self.display.screen().root
+            if self.process is None or self.process.poll() is not None:
+                command = shutil.which("opencpn")
+                if command is None:
+                    raise FileNotFoundError("OpenCPN is unavailable. Install it on this Pi first.")
+                self.process = subprocess.Popen(
+                    [command], env=dict(os.environ, GDK_BACKEND="x11"),
+                    stdin=subprocess.DEVNULL
+                )
+            self.started = time.monotonic()
+        except (ImportError, OSError) as error:
+            self.show_error(str(error))
+            return
+        except Exception as error:
+            self.show_error(f"Cannot open the OpenCPN display: {error}")
+            return
+        self.watch_window()
+
+    def show_error(self, message):
+        self.status.set(message)
+        self.message.place(relx=.5, rely=.5, anchor="center")
+        self.retry.pack()
+
+    def find_window(self):
+        from Xlib import Xatom, error
+
+        clients = self.root_window.get_full_property(self.display.intern_atom("_NET_CLIENT_LIST"), Xatom.WINDOW)
+        windows = {window.id: window for window in self.root_window.query_tree().children}
+        if clients:
+            for wid in clients.value:
+                if wid not in windows:
+                    windows[wid] = self.display.create_resource_object("window", wid)
+        pid_atom = self.display.intern_atom("_NET_WM_PID")
+        candidates = []
+        for window in windows.values():
+            try:
+                pid = window.get_full_property(pid_atom, Xatom.CARDINAL)
+                if pid is None or list(pid.value) != [self.process.pid] or window.get_wm_transient_for():
+                    continue
+                classes = window.get_wm_class() or ()
+                if not any("opencpn" in name.lower() for name in classes):
+                    continue
+                if window.get_attributes().map_state != self.X.IsViewable:
+                    continue
+                title = str(window.get_wm_name() or "")
+                geometry = window.get_geometry()
+                if "opencpn" in title.lower() and geometry.width >= 400 and geometry.height >= 260:
+                    candidates.append((geometry.width * geometry.height, window))
+            except error.BadWindow:
+                continue
+        return max(candidates, key=lambda candidate: candidate[0])[1] if candidates else None
+
+    def watch_window(self):
+        from Xlib import error
+
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+        if not self.winfo_manager():
+            return
+        if self.process.poll() is not None:
+            self.window = None
+            self.stop_touch()
+            self.show_error("OpenCPN closed. If it is already open separately, close that window and retry.")
+            return
+        if self.window is not None:
+            try:
+                if (self.window.get_attributes().map_state == self.X.IsUnmapped
+                        or self.window.query_tree().parent.id != self.host.winfo_id()):
+                    self.window = None
+            except error.BadWindow:
+                self.window = None
+            if self.window is None:
+                self.stop_touch()
+                self.message.place(relx=.5, rely=.5, anchor="center")
+        if self.window is None:
+            try:
+                window = self.find_window()
+                if window is not None:
+                    parent = self.display.create_resource_object("window", self.host.winfo_id())
+                    window.unmap()
+                    window.change_attributes(override_redirect=1)
+                    window.reparent(parent, 0, 0)
+                    self.window = window
+                    self.resize()
+                    window.map()
+                    self.display.sync()
+                    self.message.place_forget()
+                elif time.monotonic()-self.started > 10:
+                    self.status.set("Waiting for OpenCPN. Complete any startup dialog to open the chart.")
+            except OSError as error:
+                self.show_error(f"OpenCPN display connection lost: {error}")
+                return
+        now = time.monotonic()
+        if (self.window is not None and self.touch is None and now >= self.next_touch_probe
+                and os.environ.get("BOUCAN_PINCH_SCROLL", "1") == "1"):
+            self.next_touch_probe = now + 5
+            try:
+                title = (self.window.get_wm_name() or "").lower()
+                if "initial configuration" not in title:
+                    self.start_touch()
+            except error.BadWindow:
+                pass
+        self.timer = self.after(1000 if self.window is not None else 350, self.watch_window)
+
+    def resize(self, _event=None):
+        if self.window is not None:
+            self.window.configure(width=max(1, self.host.winfo_width()),
+                                  height=max(1, self.host.winfo_height()), border_width=0)
+            self.display.flush()
+
+    def start_touch(self):
+        try:
+            import evdev
+            from Xlib.ext import xtest
+        except ImportError:
+            return
+        if not self.display.has_extension("XTEST"):
+            return
+        self.evdev, self.xtest = evdev, xtest
+        codes = evdev.ecodes
+        override = os.environ.get("BOUCAN_TOUCH_DEVICE")
+        for path in [override] if override else evdev.list_devices():
+            try:
+                device = evdev.InputDevice(path)
+            except OSError:
+                continue
+            try:
+                axes = dict(device.capabilities().get(codes.EV_ABS, ()))
+                if ((override or codes.INPUT_PROP_DIRECT in device.input_props())
+                    and {codes.ABS_MT_SLOT, codes.ABS_MT_TRACKING_ID,
+                         codes.ABS_MT_POSITION_X, codes.ABS_MT_POSITION_Y} <= axes.keys()):
+                    self.touch = device
+                    self.touch_axes = (axes[codes.ABS_MT_POSITION_X], axes[codes.ABS_MT_POSITION_Y])
+                    self.tk.createfilehandler(device.fd, tk.READABLE, self.touch_event)
+                    return
+            except OSError:
+                pass
+            device.close()
+
+    def stop_touch(self):
+        if self.touch is not None:
+            self.tk.deletefilehandler(self.touch.fd)
+            self.touch.close()
+            self.touch = None
+        self.contacts.clear()
+        self.slot = 0
+        self.pinch.reset()
+
+    def touch_event(self, _fd, _mask):
+        codes = self.evdev.ecodes
+        try:
+            for event in self.touch.read():
+                if event.type == codes.EV_ABS:
+                    if event.code == codes.ABS_MT_SLOT:
+                        self.slot = event.value
+                    elif event.code == codes.ABS_MT_TRACKING_ID:
+                        if event.value < 0:
+                            self.contacts.pop(self.slot, None)
+                        else:
+                            self.contacts[self.slot] = [event.value, None, None]
+                    elif self.slot in self.contacts:
+                        if event.code == codes.ABS_MT_POSITION_X:
+                            self.contacts[self.slot][1] = event.value
+                        elif event.code == codes.ABS_MT_POSITION_Y:
+                            self.contacts[self.slot][2] = event.value
+                elif event.type == codes.EV_SYN and event.code == codes.SYN_DROPPED:
+                    self.contacts.clear()
+                    self.pinch.reset()
+                elif event.type == codes.EV_SYN and event.code == codes.SYN_REPORT:
+                    self.zoom()
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.stop_touch()
+
+    def zoom(self):
+        if len(self.contacts) != 2 or any(None in point for point in self.contacts.values()):
+            self.pinch.reset()
+            return
+        left, top = self.host.winfo_rootx(), self.host.winfo_rooty()
+        right, bottom = left+self.host.winfo_width(), top+self.host.winfo_height()
+        if not self.host.winfo_viewable():
+            self.pinch.reset()
+            return
+        screen = self.display.screen()
+        sizes = (screen.width_in_pixels, screen.height_in_pixels)
+        points = {
+            contact: tuple((value-axis.min)*size/max(1, axis.max-axis.min)
+                        for value, axis, size in zip(point, self.touch_axes, sizes))
+            for contact, *point in sorted(self.contacts.values())
+        }
+        if not all(left <= x < right and top <= y < bottom for x, y in points.values()):
+            self.pinch.reset()
+            return
+        step = self.pinch.step(points, time.monotonic())
+        if not step:
+            return
+        pointer = self.root_window.query_pointer()
+        if not (left <= pointer.root_x < right and top <= pointer.root_y < bottom):
+            return
+        target = self.display.create_resource_object("window", self.host.winfo_id())
+        parent = target.query_tree().parent
+        while parent and parent.id != self.root_window.id:
+            target = parent
+            parent = target.query_tree().parent
+        if not pointer.child or pointer.child.id != target.id:
+            return
+        button = 4 if step > 0 else 5
+        self.xtest.fake_input(self.display, self.X.ButtonPress, detail=button)
+        self.xtest.fake_input(self.display, self.X.ButtonRelease, detail=button)
+        self.display.flush()
+
+    def hide(self):
+        self.stop_touch()
+        self.next_touch_probe = 0
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+        self.pack_forget()
+
+    def close(self):
+        self.hide()
+        if self.display is None:
+            return
+        if self.window is not None:
+            from Xlib import error
+            from Xlib.protocol import event
+            try:
+                self.window.get_attributes()
+                self.window.unmap()
+                self.window.change_attributes(override_redirect=0)
+                self.window.reparent(self.root_window, 50, 70)
+                self.window.map()
+                self.window.send_event(event.ClientMessage(
+                    window=self.window, client_type=self.display.intern_atom("WM_PROTOCOLS"),
+                    data=(32, [self.display.intern_atom("WM_DELETE_WINDOW"), 0, 0, 0, 0])
+                ))
+                self.display.sync()
+            except error.BadWindow:
+                pass
+        self.display.close()

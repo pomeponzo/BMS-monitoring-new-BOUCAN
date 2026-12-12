@@ -15,7 +15,7 @@ jobs:
           python-version: '3.11'
       - run: python -m unittest -v test_protocol
         working-directory: raspberry-pi
-      - run: python -m py_compile app.py protocol.py transport.py bumble_transport.py mppt.py solar_transport.py overview.py visuals.py
+      - run: python -m py_compile app.py protocol.py transport.py bumble_transport.py mppt.py solar_transport.py overview.py visuals.py navigation.py
         working-directory: raspberry-pi
       - run: bash -n raspberry-pi/install.sh
       - run: bash -n raspberry-pi/enable-direct-ble.sh

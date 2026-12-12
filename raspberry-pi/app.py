@@ -5,10 +5,11 @@ from tkinter import ttk, messagebox, filedialog
 import time, queue, sqlite3, csv, json, math
 from pathlib import Path
 from collections import deque
+from navigation import Navigation
 from overview import CHARGE_BUCKET, CHARGE_HISTORY, Overview
 from solar_transport import SolarWorker
 
-from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, INK, MUTED, PANEL, RED, label, plot
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, INK, MUTED, PANEL, RED, label, plot, sailboat_mark
 
 DATA=Path.home()/".local/share/boucan-battery-monitor/data"
 SOLAR_SAMPLE_BUCKET = 60
@@ -122,24 +123,32 @@ class App:
         top=tk.Frame(header,bg=BG)
         top.place(relx=.5,rely=.5,anchor="center",width=1480)
         header.bind("<Configure>",lambda event:top.place_configure(width=min(1480,max(1,event.width-40))))
-        mark=tk.Canvas(top,width=26,height=26,bg=BG,highlightthickness=0)
-        mark.pack(side="left",padx=(0,9))
-        mark.create_oval(2,2,24,24,outline=GREEN,width=2)
-        mark.create_arc(7,7,19,19,start=70,extent=255,style="arc",outline=GREEN,width=2)
+        self.brand_image = sailboat_mark(top)
+        tk.Label(top, image=self.brand_image, bg=BG, borderwidth=0).pack(side="left", padx=(0, 8))
         self.lbl(top,"Boucan",INK,22,bold=True).pack(side="left")
-        self.status_label=self.var(top,"state","BMS · Starting",MUTED,12)
-        self.status_label.pack(side="right",padx=(15,0))
         self.btn(top,"Quit",self.close).pack(side="right",padx=3)
         self.fullscreen_button = self.btn(top, "Full screen", self.toggle_fullscreen)
         self.fullscreen_button.pack(side="right", padx=3)
-        self.btn(top,"History",self.history).pack(side="right",padx=3)
-        self.btn(top,"Settings",lambda:self.overview.open_settings()).pack(side="right",padx=3)
-        self.btn(top,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="right",padx=3)
-        self.view_button=self.btn(top,"Battery",self.switch_view)
-        self.view_button.pack(side="right",padx=3)
-        main=self.battery_view=tk.Frame(root,bg=BG)
+        self.battery_tab = self.btn(top, "Battery", lambda: self.show_tab(False))
+        self.battery_tab.configure(bg=INK, fg=BG)
+        self.battery_tab.pack(side="left", padx=(20, 4))
+        self.navigation_tab = self.btn(top, "Navigation", lambda: self.show_tab(True))
+        self.navigation_tab.pack(side="left", padx=4)
+        self.energy = tk.Frame(root, bg=BG)
+        self.energy.pack(fill="both", expand=True)
+        self.navigation = Navigation(root)
+        energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
+        energy_tools.pack(side="bottom", fill="x")
+        self.view_button = self.btn(energy_tools, "Battery details", self.switch_view)
+        self.view_button.pack(side="left", padx=(0, 4))
+        self.btn(energy_tools,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="left",padx=4)
+        self.btn(energy_tools,"MPPT Settings",lambda:self.overview.open_settings()).pack(side="left",padx=4)
+        self.btn(energy_tools,"History",self.history).pack(side="left",padx=4)
+        self.status_label=self.var(energy_tools,"state","BMS · Starting",MUTED,12)
+        self.status_label.pack(side="right",padx=(10,0))
+        main=self.battery_view=tk.Frame(self.energy,bg=BG)
         self.solar=SolarWorker()
-        self.overview=Overview(root,self,self.solar)
+        self.overview=Overview(self.energy,self,self.solar)
         self.overview.pack(fill="both",expand=True)
         self.solar.start()
         main.columnconfigure(0,weight=5,uniform="main")
@@ -183,6 +192,20 @@ class App:
     def toggle_fullscreen(self):
         self.set_fullscreen(not self.root.attributes("-fullscreen"))
 
+    def show_tab(self, navigation):
+        if navigation == bool(self.navigation.winfo_manager()):
+            return
+        self.last_draw = 0
+        if navigation:
+            self.energy.pack_forget()
+            self.navigation.pack(fill="both", expand=True, pady=(8, 0))
+            self.navigation.open()
+        else:
+            self.navigation.hide()
+            self.energy.pack(fill="both", expand=True)
+        self.battery_tab.configure(bg=GRID if navigation else INK, fg=INK if navigation else BG)
+        self.navigation_tab.configure(bg=INK if navigation else GRID, fg=BG if navigation else INK)
+
     def switch_view(self):
         self.last_draw = 0
         if self.overview.winfo_manager():
@@ -192,7 +215,7 @@ class App:
         else:
             self.battery_view.pack_forget()
             self.overview.pack(fill="both",expand=True)
-            self.view_button.configure(text="Battery")
+            self.view_button.configure(text="Battery details")
 
     def lbl(self,parent,text,color=INK,size=12,bg=BG,wrap=0,bold=False):
         return tk.Label(parent,text=text,fg=color,bg=bg,font=(FONT,-size,"bold" if bold else "normal"),anchor="w",justify="left",wraplength=wrap)
@@ -251,8 +274,10 @@ class App:
         fresh=self.link and self.last is not None and now-self.stamp<8
         if not fresh and self.last:
             self.set("alarm","Offline")
-        overview_visible = bool(self.overview.winfo_manager())
-        if not overview_visible:
+        energy_visible = bool(self.energy.winfo_manager())
+        overview_visible = energy_visible and bool(self.overview.winfo_manager())
+        battery_visible = energy_visible and not overview_visible
+        if battery_visible:
             for button in self.mos.values():
                 button.configure(state="normal" if fresh and not self.pending else "disabled")
             if self.last:
@@ -279,8 +304,12 @@ class App:
             self.last_draw=now
             if overview_visible:
                 self.overview.draw()
-            else:
+            elif battery_visible:
                 self.plot60.draw(list(self.recent),now)
+            else:
+                solar = self.overview.mppt
+                watts = solar.get(0x3102) if not self.overview.error and now-self.overview.mppt_at < 10 else None
+                self.navigation.update_readouts(watts, self.last if fresh else None)
         self.root.after(200,self.tick)
     def history(self):
         events=self.store.events()
@@ -345,6 +374,7 @@ class App:
         self.solar.stop.set()
         try:
             self.store.flush_solar()
+            self.navigation.close()
         finally:
             self.root.destroy()
 
