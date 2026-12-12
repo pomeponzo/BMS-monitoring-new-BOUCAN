@@ -4,6 +4,7 @@ import mmap
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
@@ -43,9 +44,10 @@ class Pinch:
 class Navigation(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
-        footer = tk.Frame(self, bg=BG)
-        footer.pack(side="bottom", fill="x")
-        metrics = tk.Frame(footer, bg=PANEL, padx=12, pady=6)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure((0, 1), weight=1, uniform="navigation")
+        self.footer = tk.Frame(self, bg=BG)
+        metrics = tk.Frame(self.footer, bg=PANEL, padx=12, pady=6)
         metrics.pack(side="left", padx=12, pady=5)
         self.readouts = {}
         for column, (key, caption, color) in enumerate((
@@ -59,8 +61,19 @@ class Navigation(tk.Frame):
             tk.Label(field, textvariable=reading, bg=PANEL, fg=color,
                      font=(FONT, -14, "bold")).pack(side="left", padx=(5, 0))
         self.host = tk.Frame(self, bg=PANEL, highlightthickness=0)
-        self.host.pack(fill="both", expand=True, padx=12)
         self.host.bind("<Configure>", self.resize)
+        self.anchor_socket = None
+        self.anchor_mode = False
+        self.anchor_state = "offline"
+        self.anchor_gps = False
+        self.anchor_last = 0
+        self.anchor_next_poll = 0
+        self.anchor_radius = 0
+        self.anchor_error = ""
+        self.anchor_error_until = 0
+        self.anchor_pending = False
+        self.build_anchor_panel()
+        self.set_anchor_layout(False)
         self.message = tk.Frame(self.host, bg=PANEL)
         self.status = tk.StringVar(self, "Starting OpenCPN…")
         tk.Label(self.message, textvariable=self.status, bg=PANEL, fg=INK,
@@ -82,9 +95,63 @@ class Navigation(tk.Frame):
         self.context_file = None
         self.context_state = None
 
+    def build_anchor_panel(self):
+        self.energy_panel = tk.Frame(self, bg=BG)
+        self.solar_today = tk.StringVar(self, "–")
+        self.battery_voltage = tk.StringVar(self, "–")
+        for title, primary, color, details in (
+            ("Solar power", self.readouts["solar"], AMBER, (("Today", self.solar_today),)),
+            ("Battery", self.readouts["soc"], GREEN,
+             (("Net current", self.readouts["current"]), ("Voltage", self.battery_voltage))),
+        ):
+            tile = tk.Frame(self.energy_panel, bg=PANEL, padx=17, pady=14)
+            tile.pack(fill="both", expand=True, pady=(0, 8))
+            tk.Label(tile, text=title, bg=PANEL, fg=INK, font=(FONT, -16, "bold")).pack(anchor="w")
+            tk.Label(tile, textvariable=primary, bg=PANEL, fg=color,
+                     font=(FONT, -44, "bold")).pack(anchor="w", pady=(4, 8))
+            for name, reading in details:
+                row = tk.Frame(tile, bg=PANEL)
+                row.pack(fill="x", pady=2)
+                tk.Label(row, text=name, bg=PANEL, fg=MUTED, font=(FONT, -13)).pack(side="left")
+                tk.Label(row, textvariable=reading, bg=PANEL, fg=INK,
+                         font=(FONT, -14, "bold")).pack(side="right")
+
+        self.anchor_tools = tk.Frame(self, bg=PANEL, padx=10, pady=7)
+        settings = tk.Frame(self.anchor_tools, bg=PANEL)
+        settings.pack(fill="x")
+        tk.Label(settings, text="Radius (m)", bg=PANEL, fg=INK, font=(FONT, -12)).pack(side="left")
+        self.radius_input = tk.StringVar(self, "50")
+        tk.Entry(settings, textvariable=self.radius_input, width=5, bg=BG, fg=INK,
+                 insertbackground=INK, font=(FONT, -15)).pack(side="left", padx=6)
+        for radius in (25, 50, 100):
+            tk.Button(settings, text=str(radius), command=lambda value=radius: self.radius_input.set(str(value)),
+                      bg=GRID, fg=INK, relief="flat", padx=6, pady=4).pack(side="left", padx=2)
+        self.anchor_button = tk.Button(self.anchor_tools, text="Arm Anchor Watch", command=self.change_anchor,
+                                       bg=GREEN, fg=BG, disabledforeground=MUTED, relief="flat",
+                                       font=(FONT, -16, "bold"), pady=8, state="disabled")
+        self.anchor_button.pack(fill="x", pady=(6, 0))
+        self.anchor_caption = tk.Label(self.anchor_tools, text="Waiting for OpenCPN", bg=PANEL, fg=MUTED,
+                                       font=(FONT, -11), anchor="w", justify="left")
+        self.anchor_caption.pack(fill="x", pady=(4, 0))
+        self.anchor_tools.bind("<Configure>", lambda event: self.anchor_caption.configure(
+            wraplength=max(1, event.width-20)))
+
+    def set_anchor_layout(self, enabled):
+        self.anchor_mode = enabled
+        if enabled:
+            self.footer.grid_remove()
+            self.energy_panel.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(12, 4))
+            self.host.grid(row=0, column=1, columnspan=1, sticky="nsew", padx=(4, 12))
+            self.anchor_tools.grid(row=1, column=1, sticky="ew", padx=(4, 12), pady=(5, 7))
+        else:
+            self.energy_panel.grid_remove()
+            self.anchor_tools.grid_remove()
+            self.host.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=12)
+            self.footer.grid(row=1, column=0, columnspan=2, sticky="ew")
+
     def launch_opencpn(self, command):
         env = dict(os.environ, GDK_BACKEND="x11")
-        pass_fds = ()
+        pass_fds = []
         library = Path(__file__).resolve().with_name("opencpn_touch_filter.so")
         if library.is_file():
             if self.context_file is None:
@@ -94,10 +161,32 @@ class Navigation(tk.Frame):
             fd = self.context_file.fileno()
             env["LD_PRELOAD"] = " ".join(filter(None, (str(library), env.get("LD_PRELOAD"))))
             env["BOUCAN_PINCH_FD"] = str(fd)
-            pass_fds = (fd,)
-        return subprocess.Popen([command], env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
+            pass_fds.append(fd)
+        anchor = library.with_name("opencpn_anchor_5_10_2.so")
+        peer = None
+        self.close_anchor_socket()
+        if anchor.is_file() and os.path.realpath(command) == "/usr/bin/opencpn":
+            version = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Version}", "opencpn"], check=False,
+                capture_output=True, text=True, timeout=2
+            ).stdout.strip().split(":")[-1]
+            if version.startswith("5.10.2+dfsg-"):
+                self.anchor_socket, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                self.anchor_socket.setblocking(False)
+                env["BOUCAN_ORIGINAL_PRELOAD"] = os.environ.get("LD_PRELOAD", "")
+                env["LD_PRELOAD"] = " ".join(filter(None, (str(anchor), env.get("LD_PRELOAD"))))
+                env["BOUCAN_ANCHOR_FD"] = str(peer.fileno())
+                pass_fds.append(peer.fileno())
+        try:
+            return subprocess.Popen([command], env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
+        except OSError:
+            self.close_anchor_socket()
+            raise
+        finally:
+            if peer is not None:
+                peer.close()
 
-    def update_readouts(self, solar, battery):
+    def update_readouts(self, solar, battery, today=None):
         values = {
             "solar": f"{solar:.0f} W" if solar is not None else "–",
             "soc": f"{battery['soc']:.1f}%" if battery else "–",
@@ -106,6 +195,99 @@ class Navigation(tk.Frame):
         for key, value in values.items():
             if self.readouts[key].get() != value:
                 self.readouts[key].set(value)
+        self.solar_today.set(f"{today:.2f} kWh" if today is not None else "–")
+        self.battery_voltage.set(f"{battery['voltage']:.1f} V" if battery else "–")
+
+    def close_anchor_socket(self):
+        if self.anchor_socket is not None:
+            self.anchor_socket.close()
+            self.anchor_socket = None
+        if self.anchor_state not in ("armed", "alarm"):
+            self.anchor_state = "offline"
+        self.anchor_pending = False
+        self.anchor_gps = False
+
+    def send_anchor(self, command):
+        if self.anchor_socket is None:
+            return False
+        try:
+            return self.anchor_socket.send(command.encode("ascii")) == len(command)
+        except BlockingIOError:
+            return False
+        except OSError:
+            self.close_anchor_socket()
+            return False
+
+    def change_anchor(self):
+        if self.anchor_state in ("armed", "alarm"):
+            command = "stop"
+        elif self.anchor_state == "idle" and self.anchor_gps:
+            try:
+                radius = int(self.radius_input.get())
+                if not 5 <= radius <= 1852:
+                    raise ValueError
+            except ValueError:
+                self.anchor_error = "Enter a radius from 5 to 1852 m."
+                self.anchor_error_until = time.monotonic()+5
+                return
+            command = f"arm {radius}"
+        else:
+            return
+        self.anchor_pending = self.send_anchor(command)
+        self.anchor_button.configure(state="disabled")
+
+    def poll_anchor(self):
+        previous = self.anchor_state
+        now = time.monotonic()
+        if self.anchor_socket is not None:
+            try:
+                while True:
+                    message = self.anchor_socket.recv(160).decode("utf-8", errors="replace")
+                    if not message:
+                        self.close_anchor_socket()
+                        break
+                    self.anchor_pending = False
+                    if message.startswith("ERROR "):
+                        self.anchor_error = message[6:]
+                        self.anchor_error_until = now+5
+                    elif message.startswith("STATE "):
+                        _, gps, self.anchor_state, radius = message.split()
+                        self.anchor_gps, self.anchor_radius = gps == "1", int(radius)
+                        self.anchor_last = now
+            except BlockingIOError:
+                pass
+            except (OSError, ValueError):
+                self.close_anchor_socket()
+            if now >= self.anchor_next_poll:
+                self.send_anchor("status")
+                self.anchor_next_poll = now+1
+        live = self.anchor_socket is not None and now-self.anchor_last < 3
+        state = self.anchor_state
+        armed = state in ("armed", "alarm")
+        attention = state == "alarm" or (armed and not live)
+        if armed:
+            status = f"Armed · {self.anchor_radius} m" if self.anchor_radius else "Armed"
+            if not live:
+                status = "Anchor Watch status unavailable"
+            elif state == "alarm":
+                status = "ANCHOR ALARM" if self.anchor_gps else "ANCHOR ALARM · GPS lost"
+        elif state == "external":
+            status = "An Anchor Watch is already active in OpenCPN."
+        elif live:
+            status = "Uses the current boat GPS position." if self.anchor_gps else "Waiting for a valid GPS fix."
+        else:
+            status = "Waiting for OpenCPN" if self.process is None else "Anchor Watch unavailable"
+        if now < self.anchor_error_until and state != "alarm":
+            status = self.anchor_error
+        button_state = "normal" if live and not self.anchor_pending and (armed or (state == "idle" and self.anchor_gps)) else "disabled"
+        for widget, values in (
+            (self.anchor_caption, {"text": status, "fg": RED if attention else MUTED}),
+            (self.anchor_button, {"text": "Stop Anchor Watch" if armed else "Arm Anchor Watch", "state": button_state}),
+        ):
+            for key, value in values.items():
+                if widget.cget(key) != value:
+                    widget.configure(**{key: value})
+        return state == "alarm" and previous != "alarm"
 
     def open(self):
         if self.window is not None:
@@ -359,6 +541,7 @@ class Navigation(tk.Frame):
 
     def close(self):
         self.hide()
+        self.close_anchor_socket()
         if self.context_state is not None:
             self.context_state.close()
             self.context_file.close()

@@ -129,11 +129,13 @@ class App:
         self.btn(top,"Quit",self.close).pack(side="right",padx=3)
         self.fullscreen_button = self.btn(top, "Full screen", self.toggle_fullscreen)
         self.fullscreen_button.pack(side="right", padx=3)
-        self.battery_tab = self.btn(top, "Battery", lambda: self.show_tab(False))
-        self.battery_tab.configure(bg=INK, fg=BG)
-        self.battery_tab.pack(side="left", padx=(20, 4))
-        self.navigation_tab = self.btn(top, "Navigation", lambda: self.show_tab(True))
-        self.navigation_tab.pack(side="left", padx=4)
+        self.active_tab = "Battery"
+        self.tabs = {}
+        for name in ("Battery", "Navigation", "Anchor"):
+            button = self.btn(top, name, lambda tab=name: self.show_tab(tab))
+            button.pack(side="left", padx=(20, 4) if name == "Battery" else 4)
+            self.tabs[name] = button
+        self.tabs["Battery"].configure(bg=INK, fg=BG)
         self.energy = tk.Frame(root, bg=BG)
         self.energy.pack(fill="both", expand=True)
         self.navigation = Navigation(root)
@@ -192,19 +194,21 @@ class App:
     def toggle_fullscreen(self):
         self.set_fullscreen(not self.root.attributes("-fullscreen"))
 
-    def show_tab(self, navigation):
-        if navigation == bool(self.navigation.winfo_manager()):
+    def show_tab(self, name):
+        if name == self.active_tab:
             return
+        self.active_tab = name
         self.last_draw = 0
-        if navigation:
+        if name in ("Navigation", "Anchor"):
             self.energy.pack_forget()
+            self.navigation.set_anchor_layout(name == "Anchor")
             self.navigation.pack(fill="both", expand=True, pady=(8, 0))
             self.navigation.open()
         else:
             self.navigation.hide()
             self.energy.pack(fill="both", expand=True)
-        self.battery_tab.configure(bg=GRID if navigation else INK, fg=INK if navigation else BG)
-        self.navigation_tab.configure(bg=INK if navigation else GRID, fg=BG if navigation else INK)
+        for tab, button in self.tabs.items():
+            button.configure(bg=INK if tab == name else GRID, fg=BG if tab == name else INK)
 
     def switch_view(self):
         self.last_draw = 0
@@ -300,6 +304,12 @@ class App:
                 self.plot24.draw(self.day, now)
                 self.day_plot_size = plot_size
         self.overview.poll(overview_visible)
+        if self.navigation.poll_anchor():
+            self.show_tab("Anchor")
+            self.tabs["Anchor"].configure(bg=RED, fg=BG)
+        elif self.navigation.anchor_state != "alarm" and self.tabs["Anchor"].cget("bg") == RED:
+            self.tabs["Anchor"].configure(bg=INK if self.active_tab == "Anchor" else GRID,
+                                          fg=BG if self.active_tab == "Anchor" else INK)
         if now - self.last_draw >= 1.0:
             self.last_draw=now
             if overview_visible:
@@ -307,9 +317,8 @@ class App:
             elif battery_visible:
                 self.plot60.draw(list(self.recent),now)
             else:
-                solar = self.overview.mppt
-                watts = solar.get(0x3102) if not self.overview.error and now-self.overview.mppt_at < 10 else None
-                self.navigation.update_readouts(watts, self.last if fresh else None)
+                solar = self.overview.mppt if not self.overview.error and now-self.overview.mppt_at < 10 else {}
+                self.navigation.update_readouts(solar.get(0x3102), self.last if fresh else None, solar.get(0x330C))
         self.root.after(200,self.tick)
     def history(self):
         events=self.store.events()
@@ -370,6 +379,11 @@ class App:
                 messagebox.showinfo(e["date"],"Cells: "+" / ".join(map(str,e["cells"]))+" mV\nTemperatures: "+" / ".join(map(str,e["temps"]))+" °C",parent=win)
         tree.bind("<Double-1>",details);refresh("All")
     def close(self):
+        if self.navigation.anchor_state in ("armed", "alarm", "external") and not messagebox.askyesno(
+            "Anchor Watch active", "Quit Boucan? The Anchor Watch will stop monitoring while OpenCPN is closed.",
+            parent=self.root
+        ):
+            return
         self.worker.stop_flag.set()
         self.solar.stop.set()
         try:

@@ -37,6 +37,18 @@ if $navigation || [[ -f "$dest/opencpn_touch_filter.so" ]]; then
     cc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$dest/opencpn_touch_filter.so.new" opencpn_touch_filter.c -ldl
     mv -f "$dest/opencpn_touch_filter.so.new" "$dest/opencpn_touch_filter.so"
 fi
+if $navigation || [[ -f "$dest/opencpn_anchor_5_10_2.so" ]]; then
+    version=$(dpkg-query -W -f='${Version}' opencpn 2>/dev/null || true)
+    case "$version" in
+        *5.10.2+dfsg-*)
+            sudo apt-get install -y g++ libwxgtk3.2-dev
+            c++ -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC $(wx-config --cxxflags) \
+                -o "$dest/opencpn_anchor_5_10_2.so.new" opencpn_anchor.cpp \
+                $(wx-config --libs base) -Wl,-l:libglib-2.0.so.0
+            mv -f "$dest/opencpn_anchor_5_10_2.so.new" "$dest/opencpn_anchor_5_10_2.so"
+            ;;
+    esac
+fi
 cat > "$HOME/.local/bin/boucan-monitor" <<'EOF'
 #!/bin/sh
 cd "$HOME/.local/share/boucan-battery-monitor/app" || exit 1
