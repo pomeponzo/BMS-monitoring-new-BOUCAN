@@ -93,13 +93,12 @@ class Plot(tk.Canvas):
                                 window="24 hr ago" if long_view else "60 sec ago",
                                 max_gap=150 if long_view else 8.5,response=140 if long_view else 2.2)
 
-class FolderTab(tk.Canvas):
-    def __init__(self, parent, name, command):
-        super().__init__(parent, width=122 if name == "Navigation" else 98, height=43,
-                         bg=PANEL, highlightthickness=0, bd=0, takefocus=True, cursor="hand2")
+class CanvasControl(tk.Canvas):
+    def __init__(self, parent, name, command, width, height):
+        super().__init__(parent, width=width, height=height, bg=PANEL,
+                         highlightthickness=0, bd=0, takefocus=True, cursor="hand2")
         self.name = name
         self.command = command
-        self.appearance = (False, False)
         self.bind("<Configure>", self.draw)
         self.bind("<FocusIn>", self.draw)
         self.bind("<FocusOut>", self.draw)
@@ -111,6 +110,30 @@ class FolderTab(tk.Canvas):
     def release(self, event):
         if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
             self.command()
+
+class HeaderAction(CanvasControl):
+    def __init__(self, parent, name, command, accent, width):
+        self.accent = accent
+        super().__init__(parent, name, command, width, 35)
+
+    def set_text(self, text):
+        self.name = text
+        self.draw()
+
+    def draw(self, _event=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 20:
+            return
+        self.delete("all")
+        self.create_rectangle(0, 0, w-1, h-1, fill=BG,
+                              outline=self.accent if self.focus_get() == self else GRID)
+        label(self, w/2, h/2, self.name, 14, RED if self.accent == RED else INK,
+              anchor="center", bold=True)
+
+class FolderTab(CanvasControl):
+    def __init__(self, parent, name, command):
+        self.appearance = (False, False)
+        super().__init__(parent, name, command, 122 if name == "Navigation" else 98, 43)
 
     def set_appearance(self, active, alarm):
         if self.appearance != (active, alarm):
@@ -134,6 +157,32 @@ class FolderTab(tk.Canvas):
             self.create_line(0, h-1, w, h-1, fill=GRID)
         label(self, w/2, h/2+1, self.name, 16, RED if alarm else INK if active else MUTED,
               anchor="center", bold=True)
+
+class NavigationPowerCard(tk.Canvas):
+    def __init__(self, parent, readouts):
+        super().__init__(parent, width=486, height=74, bg=HERO, bd=0, highlightthickness=0)
+        self.border = self.create_rectangle(0, 0, 0, 0, outline="#315046")
+        self.dividers = [self.create_line(0, 0, 0, 0, fill=GRID) for _ in range(2)]
+        self.fields = []
+        for key, caption, color in (("solar", "Solar", AMBER), ("soc", "Battery", GREEN),
+                                    ("current", "Battery current", GREEN)):
+            reading = readouts[key]
+            title = label(self, 0, 0, caption, 11, MUTED, anchor="center", bold=True)
+            value = label(self, 0, 0, reading.get(), 31, color, anchor="center", bold=True)
+            reading.trace_add("write", lambda *args, item=value, source=reading:
+                              self.itemconfigure(item, text=source.get()))
+            self.fields.append((title, value))
+        self.bind("<Configure>", self.layout)
+
+    def layout(self, event):
+        self.coords(self.border, 0, 0, event.width-1, event.height-1)
+        for divider, column in zip(self.dividers, (.30, .60)):
+            x = round(event.width * column)
+            self.coords(divider, x, 12, x, event.height-12)
+        for (title, value), column in zip(self.fields, (.15, .45, .80)):
+            x = round(event.width * column)
+            self.coords(title, x, 17)
+            self.coords(value, x, 47)
 
 class App:
     def __init__(self,root):
@@ -172,11 +221,12 @@ class App:
         self.brand_image = sailboat_mark(brand)
         tk.Label(brand, image=self.brand_image, bg=PANEL, borderwidth=0).pack(side="left", padx=(0, 8))
         self.lbl(brand,"Boucan",INK,22,PANEL,bold=True).pack(side="left")
-        actions=self.header_actions=tk.Frame(top,bg=PANEL)
-        actions.pack(side="right")
-        self.header_action(actions, "Exit", self.close, RED, width=5).pack(side="right")
-        self.fullscreen_button = self.header_action(actions, "Windowed", self.toggle_fullscreen, GREEN, width=10)
-        self.fullscreen_button.pack(side="right", padx=(0, 8))
+        self.exit_button = HeaderAction(header, "Exit", self.close, RED, width=66)
+        self.exit_button.place(in_=top, relx=1, rely=.5, anchor="e")
+        self.fullscreen_button = HeaderAction(header, "Windowed", self.toggle_fullscreen, GREEN, width=116)
+        self.fullscreen_button.place(in_=top, relx=1, rely=.5, x=-74, anchor="e")
+        tk.Misc.tkraise(self.exit_button, top)
+        tk.Misc.tkraise(self.fullscreen_button, top)
         self.set_fullscreen(True)
         self.active_tab = "Battery"
         self.tabs = {}
@@ -187,18 +237,7 @@ class App:
         self.energy = tk.Frame(root, bg=BG)
         self.energy.pack(fill="both", expand=True)
         self.navigation = Navigation(root)
-        self.navigation_metrics = tk.Frame(root, bg=HERO, padx=6, pady=6, highlightthickness=1,
-                                           highlightbackground="#315046")
-        self.navigation_metrics.columnconfigure((0, 1), weight=1, minsize=140)
-        self.navigation_metrics.columnconfigure(2, weight=1, minsize=176)
-        for column, (key, caption, color) in enumerate((
-            ("solar", "Solar", AMBER), ("soc", "Battery", GREEN), ("current", "Battery current", GREEN),
-        )):
-            field = tk.Frame(self.navigation_metrics, bg=HERO)
-            field.grid(row=0, column=column, sticky="nsew")
-            tk.Label(field, text=caption, fg=MUTED, bg=HERO, font=(FONT, -11, "bold")).pack()
-            tk.Label(field, textvariable=self.navigation.readouts[key], fg=color, bg=HERO,
-                     font=(FONT, -31, "bold")).pack()
+        self.navigation_metrics = NavigationPowerCard(root, self.navigation.readouts)
         top.bind("<Configure>", lambda event: root.after_idle(self.position_navigation_metrics))
         self.update_tabs()
         energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
@@ -256,7 +295,7 @@ class App:
         self.tick()
     def set_fullscreen(self, enabled):
         self.root.attributes("-fullscreen", enabled)
-        self.fullscreen_button.configure(text="Windowed" if enabled else "Full screen")
+        self.fullscreen_button.set_text("Windowed" if enabled else "Full screen")
 
     def toggle_fullscreen(self):
         self.set_fullscreen(not self.root.attributes("-fullscreen"))
@@ -293,30 +332,25 @@ class App:
     def position_navigation_metrics(self):
         if self.active_tab != "Navigation":
             return
-        width = min(486, self.root.winfo_width() - 24)
+        width = min(self.navigation_metrics.winfo_reqwidth(), self.root.winfo_width() - 24)
         left = self.tabs["Anchor"].winfo_rootx() + self.tabs["Anchor"].winfo_width()
-        right = self.header_actions.winfo_rootx()
+        right = self.fullscreen_button.winfo_rootx()
         if right - left >= width + 12:
             x = (left + right - width) // 2
             y = 18
         else:
             x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
             y = self.header_top.winfo_height() + 10
-        self.navigation_metrics.place(x=x-self.root.winfo_rootx(), y=y, width=width)
-        self.navigation_metrics.lift()
-        bottom = self.root.winfo_rooty() + y + self.navigation_metrics.winfo_reqheight()
-        self.navigation.keep_instruments_below(x, width, bottom)
+        x -= self.root.winfo_rootx()
+        self.navigation_metrics.place(x=x, y=y, width=width)
+        tk.Misc.tkraise(self.navigation_metrics)
+        bottom = y + self.navigation_metrics.winfo_reqheight()
+        self.navigation.set_power_card_bounds(x, x + width, bottom)
 
     def update_tabs(self):
         for name, tab in self.tabs.items():
             tab.set_appearance(name == self.active_tab,
                                name == "Anchor" and self.navigation.anchor_state == "alarm")
-
-    def header_action(self, parent, text, command, accent, width):
-        return tk.Button(parent, text=text, command=command, width=width, bg=BG,
-                         fg=INK if accent == GREEN else accent, activebackground=accent, activeforeground=BG,
-                         font=(FONT, -14, "bold"), relief="flat", bd=0, padx=6, pady=7,
-                         highlightthickness=1, highlightbackground=GRID, highlightcolor=accent, cursor="hand2")
 
     def switch_view(self):
         self.last_draw = 0

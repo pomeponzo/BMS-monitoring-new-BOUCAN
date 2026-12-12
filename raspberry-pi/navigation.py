@@ -102,7 +102,7 @@ class Navigation(tk.Frame):
         self.gps_live = False
         self.gps_draw_due = 0
         self.route_active = False
-        self.instrument_top = 42
+        self.power_card_bounds = None
         self.build_instruments()
         self.build_anchor_panel()
         self.set_anchor_layout(False)
@@ -166,16 +166,27 @@ class Navigation(tk.Frame):
             self.route_button.place_forget()
             return
         # The chart's native X11 window can raise itself above any child of the host.
-        self.instruments.place(in_=self.host, x=50, y=self.instrument_top)
-        self.route_button.place(in_=self.host, relx=1, x=-12, rely=1, y=-42, anchor="se")
+        estimated_split = self.host.winfo_width() * 2 // 3
+        split = self.chart_split if abs(self.chart_split - estimated_split) < 32 else estimated_split
+        route_x = split + 12
+        self.instruments.place(in_=self.host, x=50, y=self.overlay_top(50, self.instruments.winfo_reqwidth()))
+        self.route_button.place(in_=self.host, x=route_x,
+                                y=self.overlay_top(route_x, self.route_button.winfo_reqwidth()))
         self.instruments.lift(self.host)
         self.route_button.lift(self.host)
 
-    def keep_instruments_below(self, card_x, card_width, card_bottom):
-        host_x = self.host.winfo_rootx()
-        instruments_right = host_x + 50 + self.instruments.winfo_reqwidth()
-        overlaps = card_x < instruments_right and card_x + card_width > host_x + 50
-        self.instrument_top = max(42, card_bottom - self.host.winfo_rooty() + 8) if overlaps else 42
+    def overlay_top(self, x, width):
+        if self.power_card_bounds is not None:
+            left, right, bottom = self.power_card_bounds
+            root = self.winfo_toplevel()
+            x += self.host.winfo_rootx() - root.winfo_rootx()
+            if left < x + width and right > x:
+                host_top = self.host.winfo_rooty() - root.winfo_rooty()
+                return max(42, bottom - host_top + 8)
+        return 42
+
+    def set_power_card_bounds(self, left, right, bottom):
+        self.power_card_bounds = (left, right, bottom)
         self.place_instruments()
 
     def build_anchor_panel(self):
@@ -364,7 +375,9 @@ class Navigation(tk.Frame):
                     elif message.startswith("LAYOUT "):
                         _, mode, split = message.split()
                         self.layout_mode = int(mode)
-                        self.chart_split = int(split)
+                        if self.chart_split != int(split):
+                            self.chart_split = int(split)
+                            self.place_instruments()
             except BlockingIOError:
                 pass
             except (OSError, ValueError):
@@ -533,6 +546,7 @@ class Navigation(tk.Frame):
         self.timer = self.after(1000 if self.window is not None else 350, self.watch_window)
 
     def resize(self, _event=None):
+        self.place_instruments()
         if self.window is not None:
             self.window.configure(width=max(1, self.host.winfo_width()),
                                   height=max(1, self.host.winfo_height()), border_width=0)
