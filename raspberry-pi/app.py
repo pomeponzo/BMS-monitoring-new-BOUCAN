@@ -74,10 +74,8 @@ class App:
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
         root.minsize(min(720, screen_width), min(420, screen_height))
         root.geometry(f"{min(1200, screen_width)}x{min(720, screen_height)}")
-        root.attributes("-fullscreen",True)
-        root.after(300, lambda: root.attributes("-fullscreen", True))
-        root.bind("<F11>",lambda e:root.attributes("-fullscreen",not root.attributes("-fullscreen")))
-        root.bind("<Escape>",lambda e:root.attributes("-fullscreen",False))
+        root.bind("<F11>", lambda event: self.toggle_fullscreen())
+        root.bind("<Escape>", lambda event: self.set_fullscreen(False))
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.store=Store();self.q=queue.Queue();self.last=None;self.stamp=0;self.link=False;self.pending=False
         self.recent=deque(maxlen=240);self.day=[];self.day_refresh=0
@@ -103,6 +101,8 @@ class App:
         self.status_label=self.var(top,"state","BMS · Starting",MUTED,12)
         self.status_label.pack(side="right",padx=(15,0))
         self.btn(top,"Quit",self.close).pack(side="right",padx=3)
+        self.fullscreen_button = self.btn(top, "Full screen", self.toggle_fullscreen)
+        self.fullscreen_button.pack(side="right", padx=3)
         self.btn(top,"History",self.history).pack(side="right",padx=3)
         self.btn(top,"Settings",lambda:self.overview.open_settings()).pack(side="right",padx=3)
         self.btn(top,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="right",padx=3)
@@ -147,6 +147,13 @@ class App:
         from transport import Worker
         self.worker=Worker(self.q);self.worker.start()
         self.tick()
+    def set_fullscreen(self, enabled):
+        self.root.attributes("-fullscreen", enabled)
+        self.fullscreen_button.configure(text="Windowed" if enabled else "Full screen")
+
+    def toggle_fullscreen(self):
+        self.set_fullscreen(not self.root.attributes("-fullscreen"))
+
     def switch_view(self):
         self.last_draw = 0
         if self.overview.winfo_manager():
@@ -248,7 +255,8 @@ class App:
         self.root.after(200,self.tick)
     def history(self):
         events=self.store.events()
-        win=tk.Toplevel(self.root,bg=BG);win.title("Battery history");win.attributes("-fullscreen",True)
+        win=tk.Toplevel(self.root,bg=BG);win.title("Battery history")
+        win.attributes("-fullscreen", self.root.attributes("-fullscreen"))
         win.bind("<Escape>",lambda e:win.destroy())
         bar=tk.Frame(win,bg=BG);bar.pack(fill="x",padx=16,pady=12)
         self.btn(bar,"Back",win.destroy).pack(side="left")

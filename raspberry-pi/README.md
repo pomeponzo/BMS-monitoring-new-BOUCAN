@@ -7,7 +7,7 @@ This edition is a reconstruction, not the unavailable original v0.1.0 ZIP.
 Clone this repository or download its source archive from GitHub, then enter the `raspberry-pi` directory and run:
     bash install.sh --autostart
 
-Without --autostart the application is available in the desktop menu. F11 toggles fullscreen. Escape leaves fullscreen.
+Without --autostart the application is available in the desktop menu. The **Full screen** button and F11 switch between windowed and full-screen modes. Escape leaves full screen.
 Close any other application connected to the battery, including the Android app.
 The BLE target is D0:18:08:01:02:C8. The default BlueZ backend waits for a fresh advertisement, then reconnects on failure.
 
@@ -21,7 +21,7 @@ MOS control is manual, confirmed and checked by status readback; no automatic wr
 
 ## Energy dashboard
 
-The dashboard opens in full screen and starts with the desktop session when installed with `bash install.sh --autostart`. The top bar opens the BMS details and history, and the **Quit** button closes Boucan.
+The dashboard opens in a window and starts with the desktop session when installed with `bash install.sh --autostart`. The top bar opens the BMS details and history, and the **Quit** button closes Boucan.
 
 Boucan polls the MP3749 at 115200 baud, address 1, over a USB–RS485 adapter. It prefers a single FTDI adapter. To select a specific port, run `BOUCAN_MPPT_PORT=/dev/serial/by-id/<identifier> ~/.local/bin/boucan-monitor`. The account needs access to the serial port, typically through the `dialout` group.
 

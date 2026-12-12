@@ -203,7 +203,7 @@ class Overview(tk.Canvas):
             current_label, current_value = current
             if w < 150:
                 current_label = current_label.split()[0]
-            card(self,x+10,y+h*.675,w-20,h*.145,fill="#213730" if battery else "#1c2c40",radius=7)
+            card(self,x+10,y+h*.675,w-20,h*.145,fill="#213730" if battery else "#1c2c40")
             label(self,x+14,y+h*.748,current_label,min(12,w/18),INK)
             label(self,x+w-14,y+h*.748,current_value,min(25,h*.113,(w-40)/8),color,anchor="e",bold=True)
         else:
@@ -218,7 +218,7 @@ class Overview(tk.Canvas):
         level = y+h*.49
         self.create_line(x+8,level,x+w-8,level,fill=GRID,width=2,arrow="last",arrowshape=(7,9,3))
         badge_width = w - 12
-        card(self, center-badge_width/2, level-35, badge_width, 29, radius=7)
+        card(self, center-badge_width/2, level-35, badge_width, 29)
         label(self,center,level-48,title,min(11,w/8),MUTED,anchor="center")
         label(self,center,level-20,value,min(18,w/5),accent,anchor="center",bold=True)
         if average is not None:
@@ -266,7 +266,7 @@ class Overview(tk.Canvas):
             limit = max(.10,ceil(max((abs(value) for _,value in points),default=0)*10)/10)
             label(self,x+16,y+42,"MPPT − battery",10,MUTED)
             plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,BLUE)],now,HISTORY,(-limit,limit),"V",
-                 window="10 min ago",max_gap=8.5,response=2.5,fill_first=False)
+                 window="10 min ago",max_gap=8.5,response=2.5)
             return
         if mode == "soc":
             points = self.charge_history
@@ -302,13 +302,13 @@ class Overview(tk.Canvas):
         elapsed = now-first
         duration = next((window for window in (60, 120, 300) if elapsed <= window), HISTORY)
         plot(self,(x+47,y+54,x+w-16,y+h-29),series,now,duration,limits,unit,
-             window=f"{duration//60} min ago",max_gap=8.5,response=response,fill_first=mode!="bms")
+             window=f"{duration//60} min ago",max_gap=8.5,response=response)
 
     def chart_switch(self, x, y, text, mode):
         tag = f"chart-{mode}"
         active = mode in (self.chart_mode, self.side_chart)
         width = 57 if mode == "bms" else 46 if mode == "pv" else 41
-        card(self,x,y,width,25,fill="#223449" if active else PANEL,outline=GRID,radius=7,tags=(tag,))
+        card(self,x,y,width,25,fill="#223449" if active else PANEL,outline=GRID,tags=(tag,))
         label(self,x+width/2,y+12.5,text,10,INK if active else MUTED,anchor="center",bold=active,tags=(tag,))
 
     def activate_chart_switch(self, _event):

@@ -23,21 +23,8 @@ def label(canvas, x, y, value, size=11, color=INK, *, anchor="w", bold=False, mo
     )
 
 
-def card(canvas, x, y, width, height, *, fill=PANEL, outline=GRID, radius=18, tags=()):
-    r = min(radius, width / 2, height / 2)
-    right, bottom = x + width, y + height
-    return canvas.create_polygon(
-        x+r, y, right-r, y, right, y, right, y+r, right, bottom-r,
-        right, bottom, right-r, bottom, x+r, bottom, x, bottom, x, bottom-r,
-        x, y+r, x, y, fill=fill, outline=outline, smooth=True, splinesteps=20, tags=tags,
-    )
-
-
-def blend(a, b, fraction):
-    return "#" + "".join(
-        f"{round(int(a[i:i+2],16)*(1-fraction)+int(b[i:i+2],16)*fraction):02x}"
-        for i in (1, 3, 5)
-    )
+def card(canvas, x, y, width, height, *, fill=PANEL, outline=GRID, tags=()):
+    return canvas.create_rectangle(x, y, x+width, y+height, fill=fill, outline=outline, tags=tags)
 
 
 def segments(points, max_gap):
@@ -97,8 +84,7 @@ def curve(points, x_scale):
     return result
 
 
-def plot(canvas, bounds, series, now, duration, limits, unit, *, window, max_gap, response=0,
-         fill_first=True, time_marks=()):
+def plot(canvas, bounds, series, now, duration, limits, unit, *, window, max_gap, response=0, time_marks=()):
     left, top, right, bottom = bounds
     low, high = limits
     if right <= left or bottom <= top or high <= low:
@@ -120,7 +106,7 @@ def plot(canvas, bounds, series, now, duration, limits, unit, *, window, max_gap
     label(canvas, left, bottom+17, window, 10, MUTED)
     label(canvas, right, bottom+17, "Now", 10, MUTED, anchor="e")
     has_samples = False
-    for index, (points, color) in enumerate(series):
+    for points, color in series:
         visible = ((t, v) for t, v in points if now-duration <= t <= now)
         for segment in segments(visible, max_gap):
             has_samples = True
@@ -129,9 +115,6 @@ def plot(canvas, bounds, series, now, duration, limits, unit, *, window, max_gap
                        bottom-(bottom-top)*(min(high, max(low, v))-low)/(high-low)) for t, v in samples]
             coords = [value for point in pixels for value in point]
             if len(pixels) > 1:
-                if index == 0 and fill_first and pixels[-1][0]-pixels[0][0] >= span*.10:
-                    canvas.create_polygon(pixels[0][0], bottom, *coords, pixels[-1][0], bottom,
-                                          fill=blend(PANEL, color, .12), outline="")
                 canvas.create_line(*coords, fill=color, width=2.7, capstyle="round", joinstyle="round")
             x, y = pixels[-1]
             canvas.create_oval(x-2.5,y-2.5,x+2.5,y+2.5,fill=color,outline="")
