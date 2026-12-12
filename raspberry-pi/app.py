@@ -2,13 +2,14 @@
 """Boucan battery monitor - Raspberry Pi desktop edition."""
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import time, queue, sqlite3, csv, json, os, math
+import time, queue, sqlite3, csv, json, math
 from pathlib import Path
-from datetime import datetime
 from collections import deque
+from overview import CHARGE_BUCKET, CHARGE_HISTORY, Overview
+from solar_transport import SolarWorker
 
-BG="#111816"; PANEL="#192420"; INK="#e9eee6"; MUTED="#98aaa0"
-GREEN="#8bc4a5"; COPPER="#db9a72"; GRID="#34443d"; RED="#f0a0a0"
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, INK, MUTED, PANEL, RED, label, plot
+
 DATA=Path.home()/".local/share/boucan-battery-monitor/data"
 
 class Store:
@@ -17,13 +18,28 @@ class Store:
         self.db=sqlite3.connect(DATA/"monitor-v2.sqlite")
         self.db.execute("CREATE TABLE IF NOT EXISTS samples(t REAL PRIMARY KEY, amps REAL NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS journal(k TEXT PRIMARY KEY, date TEXT, data TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS charge_samples(t REAL PRIMARY KEY, soc REAL NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS voltage_gaps(t REAL PRIMARY KEY, volts REAL NOT NULL)")
         self.db.commit()
-    def sample(self,t,a):
+    def sample(self,t,a,soc):
         self.db.execute("INSERT OR REPLACE INTO samples VALUES(?,?)",(t,a))
         self.db.execute("DELETE FROM samples WHERE t<?",(t-7*86400,))
+        self.db.execute("INSERT OR REPLACE INTO charge_samples VALUES(?,?)",(t,soc))
+        self.db.execute("DELETE FROM charge_samples WHERE t<?",(t-CHARGE_HISTORY,))
         self.db.commit()
     def points(self,start,group=60):
         return self.db.execute("SELECT avg(t),avg(amps) FROM samples WHERE t>=? GROUP BY CAST(t/? AS INTEGER) ORDER BY t",(start,group)).fetchall()
+    def charge_points(self, start):
+        return self.db.execute(
+            "SELECT avg(t),avg(soc) FROM charge_samples WHERE t>=? "
+            "GROUP BY CAST(t / ? AS INTEGER) ORDER BY avg(t)", (start, CHARGE_BUCKET)
+        ).fetchall()
+    def voltage_gaps(self, start):
+        return self.db.execute("SELECT t,volts FROM voltage_gaps WHERE t>=? ORDER BY t", (start,)).fetchall()
+    def record_voltage_gap(self, timestamp, volts):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO voltage_gaps VALUES(?,?)", (timestamp, volts))
+            self.db.execute("DELETE FROM voltage_gaps WHERE t<?", (timestamp-3600,))
     def event(self,e):
         self.db.execute("INSERT OR IGNORE INTO journal VALUES(?,?,?)",(e["key"],e["date"],json.dumps(e)))
         self.db.commit()
@@ -37,65 +53,65 @@ class Plot(tk.Canvas):
     def draw(self,points,now):
         self.delete("all")
         w,h=self.winfo_width(),self.winfo_height()
-        if w<120 or h<90:return
-        l,r,t,b=47,w-14,36,h-25
-        self.create_text(14,15,text=self.title,fill=INK,anchor="w",font=("DejaVu Sans",11,"bold"))
-        ceiling=max(5,math.ceil(max((v for _,v in points),default=0)/5)*5)
-        for i in range(3):
-            val=ceiling*i/2
-            y=b-(b-t)*i/2
-            self.create_line(l,y,r,y,fill=GRID)
-            self.create_text(l-6,y,text=f"{val:g}",fill=MUTED,anchor="e",font=("DejaVu Sans",9))
-        self.create_text(l, h-10,text="−24 h" if self.seconds==86400 else "−60 s",fill=MUTED,anchor="w",font=("DejaVu Sans",9))
-        self.create_text(r,h-10,text="Now",fill=MUTED,anchor="e",font=("DejaVu Sans",9))
-        self.create_text(14,t,text="A",fill=MUTED,anchor="w")
-        groups=[]; segment=[]; last=None
-        gap=150 if self.seconds==86400 else 4
-        for ts,v in points:
-            if ts<now-self.seconds or ts>now: continue
-            if last is not None and ts-last>gap:
-                groups.append(segment);segment=[]
-            x=l+(r-l)*(ts-(now-self.seconds))/self.seconds
-            y=b-(b-t)*max(0,v)/ceiling
-            segment.append((x,y));last=ts
-        if segment:groups.append(segment)
-        for seg in groups:
-            if len(seg)==1:
-                x,y=seg[0];self.create_oval(x-2,y-2,x+2,y+2,fill=GREEN,outline="")
-                continue
-            # Monotone smoothstep interpolation, bounded by the adjacent measurements.
-            coords=[]
-            for (x0,y0),(x1,y1) in zip(seg,seg[1:]):
-                n=max(2,min(16,int(x1-x0)+1))
-                for j in range(n):
-                    q=j/n;s=q*q*(3-2*q)
-                    coords.extend((x0+(x1-x0)*q,y0+(y1-y0)*s))
-            coords.extend(seg[-1])
-            self.create_line(*coords,fill=GREEN,width=2,capstyle=tk.ROUND,joinstyle=tk.ROUND)
-        if not points:
-            self.create_text((l+r)/2,(t+b)/2,text="Waiting for measurements",fill=MUTED,font=("DejaVu Sans",11))
+        if w<120 or h<90:
+            return
+        label(self,16,23,self.title,15,bold=True)
+        label(self,w-16,23,"A",11,MUTED,anchor="e")
+        upper=max(5,math.ceil(max((v for _,v in points),default=0)/5)*5)
+        long_view=self.seconds==86400
+        plot(self,(47,44,w-16,h-28),[(points,GREEN)],now,self.seconds,(0,upper),"A",
+             window="24 hr ago" if long_view else "60 sec ago",
+             max_gap=150 if long_view else 8.5,response=140 if long_view else 2.2)
 
 class App:
     def __init__(self,root):
         self.root=root
-        root.title("Boucan battery monitor")
+        self.last_draw=0
+        self.gauge_state = None
+        root.title("Boucan")
         root.configure(bg=BG)
+        screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.minsize(min(720, screen_width), min(420, screen_height))
+        root.geometry(f"{min(1200, screen_width)}x{min(720, screen_height)}")
         root.attributes("-fullscreen",True)
+        root.after(300, lambda: root.attributes("-fullscreen", True))
         root.bind("<F11>",lambda e:root.attributes("-fullscreen",not root.attributes("-fullscreen")))
         root.bind("<Escape>",lambda e:root.attributes("-fullscreen",False))
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.store=Store();self.q=queue.Queue();self.last=None;self.stamp=0;self.link=False;self.pending=False
         self.recent=deque(maxlen=240);self.day=[];self.day_refresh=0
         self.vars={}
-        style=ttk.Style(root);style.theme_use("clam")
-        style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=32,borderwidth=0)
-        style.configure("Treeview.Heading",background=GRID,foreground=INK)
-        top=tk.Frame(root,bg=BG);top.pack(fill="x",padx=18,pady=(12,8))
-        tk.Label(top,text="Boucan",font=("DejaVu Sans",23,"bold"),bg=BG,fg=INK).pack(side="left")
-        self.lbl(top,"Battery monitor",MUTED,11).pack(side="left",padx=12)
-        self.var(top,"state","Starting",GREEN,11).pack(side="right")
-        self.btn(top,"History",self.history).pack(side="right",padx=12)
-        main=tk.Frame(root,bg=BG);main.pack(fill="both",expand=True,padx=14,pady=(0,12))
+        style=ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=INK,rowheight=36,borderwidth=0,font=(FONT,-13))
+        style.configure("Treeview.Heading",background=GRID,foreground=INK,font=(FONT,-12,"bold"),padding=7)
+        style.configure("TEntry",fieldbackground=PANEL,foreground=INK,insertcolor=INK,padding=5)
+        style.configure("TCombobox",fieldbackground=PANEL,foreground=INK,padding=4)
+        style.map("TCombobox",fieldbackground=[("readonly",PANEL)],foreground=[("readonly",INK)])
+        header=tk.Frame(root,bg=BG,height=66)
+        header.pack(fill="x")
+        tk.Frame(root,bg=GRID,height=1).pack(fill="x")
+        top=tk.Frame(header,bg=BG)
+        top.place(relx=.5,rely=.5,anchor="center",width=1480)
+        header.bind("<Configure>",lambda event:top.place_configure(width=min(1480,max(1,event.width-40))))
+        mark=tk.Canvas(top,width=26,height=26,bg=BG,highlightthickness=0)
+        mark.pack(side="left",padx=(0,9))
+        mark.create_oval(2,2,24,24,outline=GREEN,width=2)
+        mark.create_arc(7,7,19,19,start=70,extent=255,style="arc",outline=GREEN,width=2)
+        self.lbl(top,"Boucan",INK,22,bold=True).pack(side="left")
+        self.status_label=self.var(top,"state","BMS · Starting",MUTED,12)
+        self.status_label.pack(side="right",padx=(15,0))
+        self.btn(top,"Quitter",self.close).pack(side="right",padx=3)
+        self.btn(top,"History",self.history).pack(side="right",padx=3)
+        self.btn(top,"Settings",lambda:self.overview.open_settings()).pack(side="right",padx=3)
+        self.btn(top,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="right",padx=3)
+        self.view_button=self.btn(top,"Battery",self.switch_view)
+        self.view_button.pack(side="right",padx=3)
+        main=self.battery_view=tk.Frame(root,bg=BG)
+        self.solar=SolarWorker()
+        self.overview=Overview(root,self,self.solar)
+        self.overview.pack(fill="both",expand=True)
+        self.solar.start()
         main.columnconfigure(0,weight=5,uniform="main")
         main.columnconfigure(1,weight=6,uniform="main")
         main.rowconfigure(0,weight=1)
@@ -123,33 +139,46 @@ class App:
             b.configure(state="disabled");self.mos[key]=b
         self.var(left,"alarm","No current data",MUTED,10,wrap=360).pack(anchor="w",fill="x",pady=4)
         self.var(left,"detail","",MUTED,9,wrap=360).pack(anchor="w",fill="x")
-        self.plot24=Plot(right,"Discharge · last 24 hours",86400)
-        self.plot60=Plot(right,"Discharge · last 60 seconds",60)
+        self.plot24=Plot(right,"Discharge · 24 h",86400)
+        self.plot60=Plot(right,"Discharge · 60 s",60)
         for plot in (self.plot24,self.plot60):plot.pack(fill="both",expand=True,pady=3)
         self.var(right,"journal","History · offline",MUTED,10).pack(anchor="w",pady=3)
         from transport import Worker
         self.worker=Worker(self.q);self.worker.start()
         self.tick()
-    def lbl(self,parent,text,color=INK,size=12,bg=BG,wrap=0):
-        return tk.Label(parent,text=text,fg=color,bg=bg,font=("DejaVu Sans",size),anchor="w",justify="left",wraplength=wrap)
+    def switch_view(self):
+        self.last_draw = 0
+        if self.overview.winfo_manager():
+            self.overview.pack_forget()
+            self.battery_view.pack(fill="both",expand=True,padx=14,pady=(0,12))
+            self.view_button.configure(text="Dashboard")
+        else:
+            self.battery_view.pack_forget()
+            self.overview.pack(fill="both",expand=True)
+            self.view_button.configure(text="Battery")
+
+    def lbl(self,parent,text,color=INK,size=12,bg=BG,wrap=0,bold=False):
+        return tk.Label(parent,text=text,fg=color,bg=bg,font=(FONT,-size,"bold" if bold else "normal"),anchor="w",justify="left",wraplength=wrap)
     def var(self,parent,key,initial,color,size,bg=BG,wrap=0):
         v=tk.StringVar(value=initial);self.vars[key]=v
         l=self.lbl(parent,"",color,size,bg,wrap);l.configure(textvariable=v);return l
     def set(self,key,val):self.vars[key].set(val)
     def btn(self,parent,text,command):
-        return tk.Button(parent,text=text,command=command,bg=GRID,fg=INK,activebackground=GREEN,activeforeground=BG,relief="flat",padx=8,pady=5,font=("DejaVu Sans",10),disabledforeground=MUTED)
+        return tk.Button(parent,text=text,command=command,bg=GRID,fg=INK,activebackground=GREEN,activeforeground=BG,relief="flat",padx=8,pady=5,font=(FONT,-12,"bold"),disabledforeground=MUTED,highlightthickness=0,cursor="hand2")
     def confirm(self,key):
         if self.pending or not self.link or not self.last or time.time()-self.stamp>8:return
         enabled=not self.last[key]
         action=("Enable" if enabled else "Disable")+" "+key
-        if messagebox.askyesno(action,action+"? This changes the battery output permission and may interrupt charging or connected loads."):
+        impact = "" if enabled else ("\nCharging may stop." if key == "charge" else "\nConnected loads may lose power.")
+        if messagebox.askyesno(action,action+"?"+impact):
             if not self.link or time.time()-self.stamp>8:return
             self.pending=True
             self.worker.commands.put((key,enabled,time.monotonic()))
-            self.set("detail","Waiting for confirmation…")
+            self.set("detail","Verifying…")
     def update(self,ts,s):
         self.last=s;self.stamp=ts
-        self.store.sample(ts,max(0,-s["current"]))
+        self.overview.battery_sample(ts,s)
+        self.store.sample(ts,max(0,-s["current"]),s["soc"])
         self.recent.append((ts,max(0,-s["current"])))
         self.set("soc",f'{s["soc"]:.1f} %')
         self.set("capacity",f'{s["remaining"]:.1f} Ah remaining'+(f' / {self.cap:g} Ah' if hasattr(self,"cap") else ""))
@@ -169,13 +198,14 @@ class App:
             while True:
                 kind,val=self.q.get_nowait()
                 if kind=="state":
-                    self.link=val=="Connected";self.set("state",val)
+                    self.link=val=="Connected"
+                    self.set("state","BMS · "+({"Connected":"Live","Disconnected":"Offline","Battery not found":"Offline"}.get(val,val)))
+                    self.status_label.configure(fg=GREEN if self.link else MUTED)
                     if not self.link:
                         self.pending=False
-                        self.set("alarm","Offline · alarm status unknown")
+                        self.set("alarm","Offline")
                 elif kind=="sample": self.update(*val)
                 elif kind=="capacity":self.cap=val
-                elif kind=="error":self.set("detail",val)
                 elif kind=="result":
                     self.pending=False;messagebox.showinfo("Battery command" if val[0] else "Command not confirmed",val[1])
                 elif kind=="journal":self.store.event(val)
@@ -183,16 +213,34 @@ class App:
         except queue.Empty:pass
         fresh=self.link and self.last is not None and now-self.stamp<8
         if not fresh and self.last:
-            self.set("alarm","Offline / stale · alarm status unknown")
-        for b in self.mos.values():b.configure(state="normal" if fresh and not self.pending else "disabled")
-        if self.last:
-            self.gauge.delete("all");w=self.gauge.winfo_width()
-            self.gauge.create_rectangle(0,0,w,7,fill=GRID,outline="")
-            self.gauge.create_rectangle(0,0,w*self.last["soc"]/100,7,fill=GREEN if fresh else MUTED,outline="")
-        if now-self.day_refresh>5:
-            self.day=self.store.points(now-86400);self.day_refresh=now
-        self.plot24.draw(self.day,now)
-        self.plot60.draw(list(self.recent),now)
+            self.set("alarm","Offline")
+        overview_visible = bool(self.overview.winfo_manager())
+        if not overview_visible:
+            for button in self.mos.values():
+                button.configure(state="normal" if fresh and not self.pending else "disabled")
+            if self.last:
+                width = self.gauge.winfo_width()
+                soc = self.last["soc"]
+                gauge_state = (width, soc, fresh)
+                if gauge_state != self.gauge_state:
+                    self.gauge_state = gauge_state
+                    self.gauge.delete("all")
+                    self.gauge.create_rectangle(0, 0, width, 7, fill=GRID, outline="")
+                    self.gauge.create_rectangle(
+                        0, 0, width * soc / 100, 7, fill=GREEN if fresh else MUTED, outline=""
+                    )
+            if now - self.day_refresh > 5:
+                self.day = self.store.points(now - 86400)
+                self.day_refresh = now
+        self.overview.poll(overview_visible)
+        redraw_interval = 1.0 if overview_visible else 0.5
+        if now - self.last_draw >= redraw_interval:
+            self.last_draw=now
+            if overview_visible:
+                self.overview.draw()
+            else:
+                self.plot24.draw(self.day,now)
+                self.plot60.draw(list(self.recent),now)
         self.root.after(200,self.tick)
     def history(self):
         events=self.store.events()
@@ -208,7 +256,13 @@ class App:
                     w=csv.writer(out);w.writerow(["BMS time","SOC %","Voltage V","Current A","Cells mV","Temperatures C","Raw"])
                     for e in events:w.writerow([e["date"],e["soc"],e["voltage"],e["current"],"|".join(map(str,e["cells"])),"|".join(map(str,e["temps"])),e["raw"]])
         self.btn(bar,"Export CSV",export).pack(side="right")
-        self.lbl(bar,f"{len(events)} events",MUTED,11).pack(side="right",padx=12)
+        count_label=self.lbl(bar,f"{len(events)} events",MUTED,11)
+        count_label.pack(side="right",padx=12)
+        if not self.worker.automatic_history:
+            self.btn(bar,"Sync history",self.worker.history_requested.set).pack(side="right")
+            history_label=self.lbl(bar,"",MUTED,11)
+            history_label.configure(textvariable=self.vars["journal"])
+            history_label.pack(side="right",padx=12)
         filters=tk.Frame(win,bg=BG);filters.pack(fill="x",padx=16)
         body=tk.Frame(win,bg=BG);body.pack(fill="both",expand=True,padx=16,pady=8)
         tree=ttk.Treeview(body,columns=("date","flow","soc","voltage","current"),show="headings")
@@ -216,17 +270,29 @@ class App:
             tree.heading(key,text=label);tree.column(key,width=width,anchor="w")
         scroll=ttk.Scrollbar(body,orient="vertical",command=tree.yview);tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right",fill="y");tree.pack(fill="both",expand=True)
-        tree.tag_configure("Charge",foreground=GREEN);tree.tag_configure("Discharge",foreground=COPPER)
+        tree.tag_configure("Charge",foreground=GREEN);tree.tag_configure("Discharge",foreground=AMBER)
         def flow(e):return "Charge" if e["current"]>1 else "Discharge" if e["current"]< -1 else "Idle"
         visible={}
         def refresh(which):
+            selected_filter.set(which)
             tree.delete(*tree.get_children());visible.clear()
             for e in events:
                 state=flow(e)
                 if which!="All" and which!=state:continue
                 key=tree.insert("","end",values=(e["date"].replace("T"," "),state,f'{e["soc"]:.1f} %',f'{e["voltage"]:.1f} V',f'{e["current"]:+.1f} A'),tags=(state,))
                 visible[key]=e
+        selected_filter=tk.StringVar(value="All")
         for which in ("All","Charge","Discharge","Idle"):self.btn(filters,which,lambda w=which:refresh(w)).pack(side="left",padx=2)
+        def refresh_saved_events():
+            if not win.winfo_exists():
+                return
+            latest = self.store.events()
+            if len(latest) != len(events):
+                events[:] = latest
+                count_label.configure(text=f"{len(events)} events")
+                refresh(selected_filter.get())
+            self.root.after(2000, refresh_saved_events)
+        self.root.after(2000, refresh_saved_events)
         def details(_):
             selected=tree.selection()
             if selected:
@@ -234,7 +300,7 @@ class App:
                 messagebox.showinfo(e["date"],"Cells: "+" / ".join(map(str,e["cells"]))+" mV\nTemperatures: "+" / ".join(map(str,e["temps"]))+" °C",parent=win)
         tree.bind("<Double-1>",details);refresh("All")
     def close(self):
-        self.worker.stop_flag.set();self.root.destroy()
+        self.worker.stop_flag.set();self.solar.stop.set();self.root.destroy()
 
 if __name__=="__main__":
     root=tk.Tk();App(root);root.mainloop()
