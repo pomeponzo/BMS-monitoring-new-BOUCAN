@@ -68,6 +68,7 @@ class App:
         self.root=root
         self.last_draw=0
         self.gauge_state = None
+        self.day_plot_size = None
         root.title("Boucan")
         root.configure(bg=BG)
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -229,17 +230,20 @@ class App:
                     self.gauge.create_rectangle(
                         0, 0, width * soc / 100, 7, fill=GREEN if fresh else MUTED, outline=""
                     )
-            if now - self.day_refresh > 5:
+            refresh_day = now - self.day_refresh > 10
+            plot_size = (self.plot24.winfo_width(), self.plot24.winfo_height())
+            if refresh_day:
                 self.day = self.store.points(now - 86400)
                 self.day_refresh = now
+            if refresh_day or plot_size != self.day_plot_size:
+                self.plot24.draw(self.day, now)
+                self.day_plot_size = plot_size
         self.overview.poll(overview_visible)
-        redraw_interval = 1.0 if overview_visible else 0.5
-        if now - self.last_draw >= redraw_interval:
+        if now - self.last_draw >= 1.0:
             self.last_draw=now
             if overview_visible:
                 self.overview.draw()
             else:
-                self.plot24.draw(self.day,now)
                 self.plot60.draw(list(self.recent),now)
         self.root.after(200,self.tick)
     def history(self):

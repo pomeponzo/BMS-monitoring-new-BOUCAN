@@ -15,6 +15,7 @@ from visuals import AMBER, BG, BLUE, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, 
 HISTORY = 600
 CHARGE_HISTORY = 3 * 86400
 CHARGE_BUCKET = 300
+CHART_REFRESH_SECONDS = 5
 
 
 def metric(value, unit, precision=1, signed=False):
@@ -38,6 +39,10 @@ class Overview(tk.Canvas):
         self.chart_mode = "soc"
         self.side_chart = "gap"
         self.settings = None
+        self.layout = None
+        self.flow_state = None
+        self.chart_state = None
+        self.next_chart_draw = 0
         self.bind("<Configure>", lambda event: self.draw())
         self.bind("<Button-1>", self.activate_chart_switch)
 
@@ -94,11 +99,16 @@ class Overview(tk.Canvas):
         width, height = self.winfo_width(), self.winfo_height()
         if width < 470 or height < 280:
             return
-        self.delete("all")
+        layout = (width, height)
+        resized = layout != self.layout
+        self.layout = layout
         now = time.time()
         battery = self.app.last
         fresh = bool(battery and self.app.link and now-self.app.stamp < 8)
         mppt = self.mppt if not self.error and now-self.mppt_at < 10 else {}
+        voltage_gap = metric(self.live_gap(now), "V", 2, True)
+        gaps = self.gap_points(now)
+        average = metric(fmean(value for _, value in gaps) if gaps else None, "V", 2, True)
         span = min(width-40, 1480)
         start = (width-span)/2
         content_height = min(height - 36, 820)
@@ -106,19 +116,48 @@ class Overview(tk.Canvas):
         flow_height = min(310, max(144, (content_height - gutter) * .46))
         bridge = min(146, max(72, span * .12))
         tile = (span-2*bridge)/3
-        positions = [start+i*(tile+bridge) for i in range(3)]
+        readings = tuple(mppt.get(reg) for reg in (0x3100, 0x3101, 0x3102, 0x3104, 0x3105, 0x3106, 0x3111, 0x3201, 0x330C))
+        battery_readings = None
+        if battery:
+            battery_readings = (battery["soc"], battery["voltage"], battery["current"],
+                                battery["remaining"], len(battery["alarms"]))
+        flow_state = (bool(mppt), readings, battery_readings, fresh, voltage_gap, average)
+        if resized or flow_state != self.flow_state:
+            self.delete("energy-flow")
+            first_new_item = len(self.find_all())
+            self.draw_flow(start, top, tile, bridge, flow_height, mppt, battery, fresh, voltage_gap, average)
+            for item in self.find_all()[first_new_item:]:
+                self.addtag_withtag("energy-flow", item)
+            self.flow_state = flow_state
 
+        chart_state = (self.chart_mode, self.side_chart)
+        clock = time.monotonic()
+        if resized or chart_state != self.chart_state or clock >= self.next_chart_draw:
+            self.delete("energy-charts")
+            first_new_item = len(self.find_all())
+            chart_y = top + flow_height + gutter
+            chart_height = content_height - flow_height - gutter
+            chart_width = (span - gutter) / 2
+            self.draw_chart(start, chart_y, chart_width, chart_height, now, self.chart_mode)
+            self.draw_chart(start+chart_width+gutter, chart_y, chart_width, chart_height, now, self.side_chart)
+            for item in self.find_all()[first_new_item:]:
+                self.addtag_withtag("energy-charts", item)
+            self.chart_state = chart_state
+            self.next_chart_draw = clock + CHART_REFRESH_SECONDS
+
+    def draw_flow(self, start, top, tile, bridge, height, mppt, battery, fresh, voltage_gap, average):
+        positions = [start+i*(tile+bridge) for i in range(3)]
         pv = mppt.get(0x3102)
         output = mppt.get(0x3106)
         conversion = output-pv if pv is not None and output is not None else None
-        self.draw_device(positions[0], top, tile, flow_height, "Solar", AMBER,
+        self.draw_device(positions[0], top, tile, height, "Solar", AMBER,
                          metric(pv, "W", 0), "PV input" if mppt else "Offline",
                          (("Voltage", metric(mppt.get(0x3100), "V")),
                           ("Current", metric(mppt.get(0x3101), "A")),
                           ("Today", metric(mppt.get(0x330C), "kWh", 2))))
         mode = ("Idle", "Float", "Boost", "Equalize")
         mppt_status = mode[(int(mppt[0x3201]) >> 2) & 3] if 0x3201 in mppt else ("Output" if mppt else "Offline")
-        self.draw_device(positions[1], top, tile, flow_height, "MPPT", BLUE,
+        self.draw_device(positions[1], top, tile, height, "MPPT", BLUE,
                          metric(output, "W", 0), mppt_status,
                          (("Voltage", metric(mppt.get(0x3104), "V", 2)),
                           ("Temp.", metric(mppt.get(0x3111), "°C", 0))),
@@ -132,26 +171,16 @@ class Overview(tk.Canvas):
             state = "Charging" if current > .3 else "Discharging" if current < -.3 else "Idle"
         entries = (("Voltage", metric(battery["voltage"] if battery else None, "V", 2)),
                    ("Remaining", metric(battery["remaining"] if battery else None, "Ah")))
-        self.draw_device(positions[2], top, tile, flow_height, "Battery", accent,
+        self.draw_device(positions[2], top, tile, height, "Battery", accent,
                          f"{soc:.1f}%" if soc is not None else "-", state, entries,
                          current=("Net current", metric(battery["current"] if battery else None, "A", 1, True)),
                          soc=soc, fresh=fresh)
         if fresh and battery["alarms"]:
             label(self,positions[2]+tile-12,top+12,f"Alerts · {len(battery['alarms'])}",10,RED,anchor="e")
 
-        self.draw_bridge(positions[0]+tile, top, bridge, flow_height, "Power Δ",
+        self.draw_bridge(positions[0]+tile, top, bridge, height, "Power Δ",
                          metric(conversion,"W",0,True), AMBER)
-        gaps = self.gap_points(now)
-        average = fmean(value for _,value in gaps) if gaps else None
-        self.draw_bridge(positions[1]+tile, top, bridge, flow_height, "Voltage Δ",
-                         metric(self.live_gap(now),"V",2,True), BLUE,
-                         metric(average,"V",2,True))
-
-        chart_y = top+flow_height+gutter
-        chart_height = content_height - flow_height - gutter
-        chart_width = (span-gutter)/2
-        self.draw_chart(start,chart_y,chart_width,chart_height,now,self.chart_mode)
-        self.draw_chart(start+chart_width+gutter,chart_y,chart_width,chart_height,now,self.side_chart)
+        self.draw_bridge(positions[1]+tile, top, bridge, height, "Voltage Δ", voltage_gap, BLUE, average)
 
     def draw_device(self, x, y, w, h, title, accent, reading, state, entries, *, current=None, soc=None, fresh=True):
         battery = title == "Battery"
