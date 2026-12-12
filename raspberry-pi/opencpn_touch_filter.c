@@ -12,6 +12,8 @@
 typedef void (*event_handler)(void *event, void *data);
 typedef void (*destroy_handler)(void *data);
 typedef void (*set_handler)(event_handler, void *, destroy_handler);
+typedef void (*signal_callback)(void);
+typedef unsigned long (*connect_signal)(void *, const char *, signal_callback, void *, void *, int);
 enum { GDK_BUTTON_RELEASE = 7 };
 
 struct handler {
@@ -24,6 +26,7 @@ struct handler {
 static const uint64_t *blocked_until;
 static int (*event_button)(const void *, unsigned int *);
 static int (*event_type)(const void *);
+static void (*stop_signal)(void *, const char *);
 
 static void connect_state(void)
 {
@@ -46,11 +49,42 @@ static void connect_state(void)
 static int pinch_active(void)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now))
+    if (!blocked_until || clock_gettime(CLOCK_MONOTONIC, &now))
         return 0;
     uint64_t current = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
     uint64_t deadline = __atomic_load_n(blocked_until, __ATOMIC_RELAXED);
     return deadline > current && deadline - current <= 4000000000;
+}
+
+static void filter_long_press(void *gesture, double x, double y, void *data)
+{
+    (void)x;
+    (void)y;
+    (void)data;
+    if (pinch_active())
+        stop_signal(gesture, "pressed");
+}
+
+void *gtk_gesture_long_press_new(void *widget)
+{
+    static void *(*create_gesture)(void *);
+    static connect_signal connect;
+    if (!create_gesture) {
+        create_gesture = dlsym(RTLD_NEXT, "gtk_gesture_long_press_new");
+        connect = dlsym(RTLD_NEXT, "g_signal_connect_data");
+        stop_signal = dlsym(RTLD_NEXT, "g_signal_stop_emission_by_name");
+    }
+    if (!create_gesture)
+        return NULL;
+    void *gesture = create_gesture(widget);
+    if (!blocked_until)
+        connect_state();
+    if (gesture && blocked_until && connect && stop_signal) {
+        /* wxGTK translates this signal into wxEVT_LONG_PRESS before OpenCPN
+           turns it into a right-click on left-button release. */
+        connect(gesture, "pressed", (signal_callback)filter_long_press, NULL, NULL, 0);
+    }
+    return gesture;
 }
 
 static void filter_event(void *event, void *data)
@@ -88,7 +122,8 @@ void gdk_event_handler_set(event_handler handler, void *data, destroy_handler de
         original = (set_handler)dlsym(RTLD_NEXT, "gdk_event_handler_set");
         event_button = dlsym(RTLD_NEXT, "gdk_event_get_button");
         event_type = dlsym(RTLD_NEXT, "gdk_event_get_event_type");
-        connect_state();
+        if (!blocked_until)
+            connect_state();
     }
     if (!original)
         return;
