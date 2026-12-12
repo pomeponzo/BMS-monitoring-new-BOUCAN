@@ -19,4 +19,5 @@ jobs:
         working-directory: raspberry-pi
       - run: bash -n raspberry-pi/install.sh
       - run: bash -n raspberry-pi/enable-direct-ble.sh
+      - run: cc -O2 -Wall -Wextra -Werror -shared -fPIC -o /tmp/opencpn_touch_filter.so raspberry-pi/opencpn_touch_filter.c -ldl
       - run: unzip -t raspberry-pi/Boucan-battery-monitor-Raspberry-Pi-v0.2.0.zip

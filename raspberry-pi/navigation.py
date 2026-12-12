@@ -1,8 +1,12 @@
 """Host the OpenCPN desktop window and translate touchscreen pinch to chart zoom."""
 import math
+import mmap
 import os
+from pathlib import Path
 import shutil
+import struct
 import subprocess
+import tempfile
 import time
 import tkinter as tk
 
@@ -74,8 +78,24 @@ class Navigation(tk.Frame):
         self.contacts = {}
         self.slot = 0
         self.pinch = Pinch()
-        self.context_guard = None
-        self.context_release = None
+        self.multitouch = False
+        self.context_file = None
+        self.context_state = None
+
+    def launch_opencpn(self, command):
+        env = dict(os.environ, GDK_BACKEND="x11")
+        pass_fds = ()
+        library = Path(__file__).resolve().with_name("opencpn_touch_filter.so")
+        if library.is_file():
+            if self.context_file is None:
+                self.context_file = tempfile.TemporaryFile()
+                self.context_file.truncate(8)
+                self.context_state = mmap.mmap(self.context_file.fileno(), 8)
+            fd = self.context_file.fileno()
+            env["LD_PRELOAD"] = " ".join(filter(None, (str(library), env.get("LD_PRELOAD"))))
+            env["BOUCAN_PINCH_FD"] = str(fd)
+            pass_fds = (fd,)
+        return subprocess.Popen([command], env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
 
     def update_readouts(self, solar, battery):
         values = {
@@ -105,10 +125,7 @@ class Navigation(tk.Frame):
                 command = shutil.which("opencpn")
                 if command is None:
                     raise FileNotFoundError("OpenCPN is unavailable. Install it on this Pi first.")
-                self.process = subprocess.Popen(
-                    [command], env=dict(os.environ, GDK_BACKEND="x11"),
-                    stdin=subprocess.DEVNULL
-                )
+                self.process = self.launch_opencpn(command)
             self.started = time.monotonic()
         except (ImportError, OSError) as error:
             self.show_error(str(error))
@@ -194,6 +211,8 @@ class Navigation(tk.Frame):
                 self.show_error(f"OpenCPN display connection lost: {error}")
                 return
         now = time.monotonic()
+        if self.multitouch:
+            self.block_context_for(3)
         if (self.window is not None and self.touch is None and now >= self.next_touch_probe
                 and os.environ.get("BOUCAN_PINCH_SCROLL", "1") == "1"):
             self.next_touch_probe = now + 5
@@ -248,33 +267,21 @@ class Navigation(tk.Frame):
         self.contacts.clear()
         self.slot = 0
         self.pinch.reset()
-        self.release_context_guard()
+        self.multitouch = False
+        self.block_context_for(0)
 
-    def update_context_guard(self):
+    def update_touch_context(self):
         if len(self.contacts) >= 2:
-            if self.context_release is not None:
-                self.after_cancel(self.context_release)
-                self.context_release = None
-            if self.context_guard is None and self.window is not None and self.host.winfo_viewable():
-                host = self.display.create_resource_object("window", self.host.winfo_id())
-                # Raspberry Pi OS can emit a right click for a held touch. Consume
-                # that button over this chart only while a multi-touch sequence owns it.
-                host.grab_button(3, self.X.AnyModifier, False, 0,
-                                 self.X.GrabModeAsync, self.X.GrabModeAsync, self.X.NONE, self.X.NONE)
-                self.context_guard = host
-                self.display.flush()
-        elif not self.contacts and self.context_guard is not None and self.context_release is None:
-            # The compositor can emit the click as the last finger comes up.
-            self.context_release = self.after(250, self.release_context_guard)
+            self.multitouch = True
+            self.block_context_for(3)
+        elif not self.contacts and self.multitouch:
+            self.multitouch = False
+            self.block_context_for(.25)
 
-    def release_context_guard(self):
-        if self.context_release is not None:
-            self.after_cancel(self.context_release)
-            self.context_release = None
-        if self.context_guard is not None:
-            self.context_guard.ungrab_button(3, self.X.AnyModifier)
-            self.context_guard = None
-            self.display.flush()
+    def block_context_for(self, seconds):
+        if self.context_state is not None:
+            deadline = time.monotonic_ns() + int(seconds*1_000_000_000) if seconds else 0
+            struct.pack_into("=Q", self.context_state, 0, deadline)
 
     def touch_event(self, _fd, _mask):
         codes = self.evdev.ecodes
@@ -288,7 +295,7 @@ class Navigation(tk.Frame):
                             self.contacts.pop(self.slot, None)
                         else:
                             self.contacts[self.slot] = [event.value, None, None]
-                        self.update_context_guard()
+                        self.update_touch_context()
                     elif self.slot in self.contacts:
                         if event.code == codes.ABS_MT_POSITION_X:
                             self.contacts[self.slot][1] = event.value
@@ -297,7 +304,7 @@ class Navigation(tk.Frame):
                 elif event.type == codes.EV_SYN and event.code == codes.SYN_DROPPED:
                     self.contacts.clear()
                     self.pinch.reset()
-                    self.update_context_guard()
+                    self.update_touch_context()
                 elif event.type == codes.EV_SYN and event.code == codes.SYN_REPORT:
                     self.zoom()
         except BlockingIOError:
@@ -352,6 +359,10 @@ class Navigation(tk.Frame):
 
     def close(self):
         self.hide()
+        if self.context_state is not None:
+            self.context_state.close()
+            self.context_file.close()
+            self.context_state = self.context_file = None
         if self.display is None:
             return
         if self.window is not None:

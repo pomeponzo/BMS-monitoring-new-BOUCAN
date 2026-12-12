@@ -18,7 +18,7 @@ done
 sudo apt-get update
 sudo apt-get install -y python3 python3-venv python3-tk bluez
 if $navigation; then
-    sudo apt-get install -y opencpn
+    sudo apt-get install -y opencpn gcc
 fi
 if systemctl is-active --quiet "$direct_unit"; then
     sudo systemctl stop "$direct_unit"
@@ -32,6 +32,10 @@ python3 -m venv "$dest/.venv"
 if $navigation && ! "$dest/.venv/bin/pip" install --only-binary=:all: 'evdev>=1.9,<2'; then
     sudo apt-get install -y gcc python3-dev linux-libc-dev
     "$dest/.venv/bin/pip" install 'evdev>=1.9,<2'
+fi
+if $navigation || [[ -f "$dest/opencpn_touch_filter.so" ]]; then
+    cc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$dest/opencpn_touch_filter.so.new" opencpn_touch_filter.c -ldl
+    mv -f "$dest/opencpn_touch_filter.so.new" "$dest/opencpn_touch_filter.so"
 fi
 cat > "$HOME/.local/bin/boucan-monitor" <<'EOF'
 #!/bin/sh
