@@ -9,7 +9,7 @@ from navigation import Navigation
 from overview import CHARGE_BUCKET, CHARGE_HISTORY, Overview
 from solar_transport import SolarWorker
 
-from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, INK, MUTED, PANEL, RED, label, plot, sailboat_mark
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, label, plot, sailboat_mark
 
 DATA=Path.home()/".local/share/boucan-battery-monitor/data"
 SOLAR_SAMPLE_BUCKET = 60
@@ -167,13 +167,12 @@ class App:
         top.place(relx=.5,anchor="n",width=1480,relheight=1)
         header.bind("<Configure>",lambda event:top.place_configure(width=min(1480,max(1,event.width-40))))
         tk.Frame(top,bg=GRID,height=1).place(relx=0,rely=1,anchor="sw",relwidth=1)
-        brand=self.brand=tk.Frame(top,bg=PANEL)
+        brand=tk.Frame(top,bg=PANEL)
         brand.pack(side="left",padx=(0,24))
         self.brand_image = sailboat_mark(brand)
         tk.Label(brand, image=self.brand_image, bg=PANEL, borderwidth=0).pack(side="left", padx=(0, 8))
-        self.brand_name = self.lbl(brand,"Boucan",INK,22,PANEL,bold=True)
-        self.brand_name.pack(side="left")
-        actions=tk.Frame(top,bg=PANEL)
+        self.lbl(brand,"Boucan",INK,22,PANEL,bold=True).pack(side="left")
+        actions=self.header_actions=tk.Frame(top,bg=PANEL)
         actions.pack(side="right")
         self.header_action(actions, "Exit", self.close, RED, width=5).pack(side="right")
         self.fullscreen_button = self.header_action(actions, "Windowed", self.toggle_fullscreen, GREEN, width=10)
@@ -188,19 +187,19 @@ class App:
         self.energy = tk.Frame(root, bg=BG)
         self.energy.pack(fill="both", expand=True)
         self.navigation = Navigation(root)
-        self.navigation_metrics = tk.Frame(top, bg=PANEL)
-        self.metric_readings = []
-        for key, caption, color in (("solar", "Solar", AMBER), ("soc", "Battery", GREEN),
-                                    ("current", "Battery current", GREEN)):
-            field = tk.Frame(self.navigation_metrics, bg=PANEL)
-            field.pack(side="left", expand=True, padx=2)
-            tk.Label(field, text=caption, fg=MUTED, bg=PANEL, font=(FONT, -10, "bold")).pack()
-            reading = tk.Label(field, textvariable=self.navigation.readouts[key], fg=color, bg=PANEL,
-                               font=(FONT, -23, "bold"))
-            reading.pack()
-            self.metric_readings.append(reading)
-        self.compact_navigation_header = False
-        top.bind("<Configure>", self.resize_navigation_header)
+        self.navigation_metrics = tk.Frame(root, bg=HERO, padx=6, pady=6, highlightthickness=1,
+                                           highlightbackground="#315046")
+        self.navigation_metrics.columnconfigure((0, 1), weight=1, minsize=140)
+        self.navigation_metrics.columnconfigure(2, weight=1, minsize=176)
+        for column, (key, caption, color) in enumerate((
+            ("solar", "Solar", AMBER), ("soc", "Battery", GREEN), ("current", "Battery current", GREEN),
+        )):
+            field = tk.Frame(self.navigation_metrics, bg=HERO)
+            field.grid(row=0, column=column, sticky="nsew")
+            tk.Label(field, text=caption, fg=MUTED, bg=HERO, font=(FONT, -11, "bold")).pack()
+            tk.Label(field, textvariable=self.navigation.readouts[key], fg=color, bg=HERO,
+                     font=(FONT, -31, "bold")).pack()
+        top.bind("<Configure>", lambda event: root.after_idle(self.position_navigation_metrics))
         self.update_tabs()
         energy_tools = tk.Frame(self.energy, bg=BG, padx=14, pady=8)
         energy_tools.pack(side="bottom", fill="x")
@@ -287,26 +286,26 @@ class App:
             self.energy.pack(fill="both", expand=True)
         self.update_tabs()
         if name == "Navigation":
-            self.navigation_metrics.pack(side="left", fill="x", expand=True, padx=(4, 8))
+            self.root.after_idle(self.position_navigation_metrics)
         else:
-            self.navigation_metrics.pack_forget()
-        self.resize_navigation_header()
+            self.navigation_metrics.place_forget()
 
-    def resize_navigation_header(self, _event=None):
-        compact = self.active_tab == "Navigation" and self.header_top.winfo_width() < 1000
-        if compact == self.compact_navigation_header:
+    def position_navigation_metrics(self):
+        if self.active_tab != "Navigation":
             return
-        self.compact_navigation_header = compact
-        if compact:
-            self.brand_name.pack_forget()
+        width = min(486, self.root.winfo_width() - 24)
+        left = self.tabs["Anchor"].winfo_rootx() + self.tabs["Anchor"].winfo_width()
+        right = self.header_actions.winfo_rootx()
+        if right - left >= width + 12:
+            x = (left + right - width) // 2
+            y = 18
         else:
-            self.brand_name.pack(side="left")
-        self.brand.pack_configure(padx=(0, 8 if compact else 24))
-        for name, tab in self.tabs.items():
-            tab.configure(width=(98 if name == "Navigation" else 78) if compact
-                          else (122 if name == "Navigation" else 98))
-        for reading in self.metric_readings:
-            reading.configure(font=(FONT, -19 if compact else -23, "bold"))
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
+            y = self.header_top.winfo_height() + 10
+        self.navigation_metrics.place(x=x-self.root.winfo_rootx(), y=y, width=width)
+        self.navigation_metrics.lift()
+        bottom = self.root.winfo_rooty() + y + self.navigation_metrics.winfo_reqheight()
+        self.navigation.keep_instruments_below(x, width, bottom)
 
     def update_tabs(self):
         for name, tab in self.tabs.items():

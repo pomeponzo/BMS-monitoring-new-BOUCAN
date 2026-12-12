@@ -102,6 +102,7 @@ class Navigation(tk.Frame):
         self.gps_live = False
         self.gps_draw_due = 0
         self.route_active = False
+        self.instrument_top = 42
         self.build_instruments()
         self.build_anchor_panel()
         self.set_anchor_layout(False)
@@ -126,7 +127,7 @@ class Navigation(tk.Frame):
         self.context_state = None
 
     def build_instruments(self):
-        self.instruments = tk.Frame(self.host, bg=PANEL, padx=12, pady=8, highlightthickness=1,
+        self.instruments = tk.Frame(self, bg=PANEL, padx=12, pady=8, highlightthickness=1,
                                     highlightbackground=GRID)
         self.speed = tk.StringVar(self, "–")
         self.hour_speed = tk.StringVar(self, "–")
@@ -143,11 +144,11 @@ class Navigation(tk.Frame):
         tk.Label(secondary, text="15 sec avrg", fg=MUTED, bg=PANEL, font=(FONT, -10)).pack(side="left")
         tk.Label(secondary, textvariable=self.hour_speed, fg=INK, bg=PANEL,
                  font=(FONT, -12, "bold")).pack(side="right")
-        self.route_button = tk.Button(self.host, text="Create Route", command=lambda: self.send_anchor("route"),
+        self.route_button = tk.Button(self, text="Create Route", command=lambda: self.send_anchor("route"),
                                       bg=PANEL, fg=BLUE, activebackground=BLUE, activeforeground=BG,
                                       font=(FONT, -16, "bold"), relief="flat", bd=0, padx=12, pady=8,
                                       highlightthickness=1, highlightbackground=BLUE,
-                                      disabledforeground=MUTED, cursor="hand2")
+                                      disabledforeground=MUTED, cursor="hand2", state="disabled")
 
     def update_instruments(self, now):
         speed, average, course = self.gps.readings(now) if self.gps_live else (None, None, None)
@@ -160,17 +161,22 @@ class Navigation(tk.Frame):
                 variable.set(reading)
 
     def place_instruments(self):
-        if self.anchor_mode or self.window is None:
+        if self.anchor_mode:
             self.instruments.place_forget()
             self.route_button.place_forget()
             return
-        self.instruments.place(x=50, y=10)
-        self.instruments.lift()
-        if self.layout_mode == 1:
-            self.route_button.place(relx=1, x=-12, rely=1, y=-42, anchor="se")
-            self.route_button.lift()
-        else:
-            self.route_button.place_forget()
+        # The chart's native X11 window can raise itself above any child of the host.
+        self.instruments.place(in_=self.host, x=50, y=self.instrument_top)
+        self.route_button.place(in_=self.host, relx=1, x=-12, rely=1, y=-42, anchor="se")
+        self.instruments.lift(self.host)
+        self.route_button.lift(self.host)
+
+    def keep_instruments_below(self, card_x, card_width, card_bottom):
+        host_x = self.host.winfo_rootx()
+        instruments_right = host_x + 50 + self.instruments.winfo_reqwidth()
+        overlaps = card_x < instruments_right and card_x + card_width > host_x + 50
+        self.instrument_top = max(42, card_bottom - self.host.winfo_rooty() + 8) if overlaps else 42
+        self.place_instruments()
 
     def build_anchor_panel(self):
         self.energy_panel = tk.Frame(self, bg=BG)
@@ -298,7 +304,7 @@ class Navigation(tk.Frame):
         self.gps_draw_due = 0
         self.layout_mode = None
         self.chart_split = 0
-        self.place_instruments()
+        self.route_active = False
 
     def send_anchor(self, command):
         if self.anchor_socket is None:
@@ -357,10 +363,7 @@ class Navigation(tk.Frame):
                             self.route_active = route_active == "1"
                     elif message.startswith("LAYOUT "):
                         _, mode, split = message.split()
-                        chart_mode = int(mode)
-                        if self.layout_mode != chart_mode:
-                            self.layout_mode = chart_mode
-                            self.place_instruments()
+                        self.layout_mode = int(mode)
                         self.chart_split = int(split)
             except BlockingIOError:
                 pass
