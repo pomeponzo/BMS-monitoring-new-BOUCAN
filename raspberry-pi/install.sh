@@ -44,7 +44,7 @@ if $navigation || [[ -f "$dest/opencpn_anchor_5_10_2.so" ]]; then
             sudo apt-get install -y g++ libwxgtk3.2-dev
             c++ -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC $(wx-config --cxxflags) \
                 -o "$dest/opencpn_anchor_5_10_2.so.new" opencpn_anchor.cpp \
-                $(wx-config --libs base) -Wl,-l:libglib-2.0.so.0
+                $(wx-config --libs core,base,aui) -Wl,-l:libglib-2.0.so.0
             mv -f "$dest/opencpn_anchor_5_10_2.so.new" "$dest/opencpn_anchor_5_10_2.so"
             ;;
     esac

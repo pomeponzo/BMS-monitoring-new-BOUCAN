@@ -1,4 +1,5 @@
-// Bridge for the native Anchor Watch in the Debian OpenCPN 5.10.2 build.
+// Bridge for native charts, GPS telemetry and Anchor Watch in OpenCPN 5.10.2.
+#include <wx/aui/aui.h>
 #include <wx/datetime.h>
 #include <wx/string.h>
 
@@ -35,22 +36,40 @@ public:
 class MyFrame {
 public:
     void RefreshAllCanvas(bool);
+    void CreateCanvasLayout(bool);
+    void UpdateCanvasConfigDescriptors();
+};
+class OCPN_AUIManager : public wxAuiManager {
+public:
+    wxAuiDockInfo *FindDock(wxAuiPaneInfo &);
+    void SetDockSize(wxAuiDockInfo *, int);
+};
+class ChartCanvas {
+public:
+    void CreateMUIBar();
+    void ZoomCanvasSimple(double);
+    void StartRoute();
+    void FinishRoute();
 };
 
+extern wxWindow *GetCanvasByIndex(int);
 extern bool AddSingleWaypoint(PlugIn_Waypoint *, bool);
 extern std::unique_ptr<PlugIn_Waypoint> GetWaypoint_Plugin(const wxString &);
 extern WayPointman *pWayPointMan;
 extern MyFrame *gFrame;
+extern OCPN_AUIManager *g_pauimgr;
 extern RoutePoint *pAnchorWatchPoint1, *pAnchorWatchPoint2;
 extern wxString g_AW1GUID;
-extern bool bGPSValid, AnchorAlertOn1;
-extern double gLat, gLon;
-extern int g_nAWMax;
+extern bool bGPSValid, AnchorAlertOn1, g_brouteCreating;
+extern double gLat, gLon, gSog, gCog;
+extern int g_nAWMax, g_canvasConfig;
 extern "C" unsigned int g_timeout_add(unsigned int, int (*)(void *), void *);
 
 namespace {
 constexpr char prefix[] = "boucan-anchor-";
 int channel = -1;
+bool drew_route = false;
+bool initialized_split = false;
 
 bool owns_watch()
 {
@@ -83,9 +102,65 @@ void status()
     } else if (pAnchorWatchPoint1 || pAnchorWatchPoint2) {
         state = "external";
     }
-    char message[64];
-    std::snprintf(message, sizeof message, "STATE %u %s %ld", valid_fix() ? 1u : 0u, state, radius);
+    char message[128];
+    const bool fix = valid_fix();
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    std::snprintf(message, sizeof message, "STATE %u %s %ld %.6f %.6f %u",
+                  fix ? 1u : 0u, state, radius, fix && gSog >= 0 ? gSog : missing,
+                  fix && gCog >= 0 && gCog <= 360 ? gCog : missing, drew_route && g_brouteCreating ? 1u : 0u);
     reply(message);
+}
+
+void layout(int split)
+{
+    if (!gFrame || !g_pauimgr || !GetCanvasByIndex(0))
+        return;
+    if (g_canvasConfig != split && !g_brouteCreating) {
+        gFrame->UpdateCanvasConfigDescriptors();
+        g_canvasConfig = split;
+        gFrame->CreateCanvasLayout(true);
+        g_pauimgr->Update();
+        for (int i = 0; i <= split; ++i)
+            reinterpret_cast<ChartCanvas *>(GetCanvasByIndex(i))->CreateMUIBar();
+        gFrame->RefreshAllCanvas(false);
+    }
+    int left_width = 0;
+    if (g_canvasConfig == 1) {
+        wxWindow *right = GetCanvasByIndex(1);
+        auto &pane = g_pauimgr->GetPane(right);
+        const int width = g_pauimgr->GetManagedWindow()->GetClientSize().x;
+        if (width > 0 && pane.IsOk()) {
+            const int target = width / 3;
+            if (auto *dock = g_pauimgr->FindDock(pane); dock && dock->size != target)
+                g_pauimgr->SetDockSize(dock, target);
+        }
+        if (!initialized_split && right->GetSize().x > 0) {
+            reinterpret_cast<ChartCanvas *>(right)->ZoomCanvasSimple(0.5);
+            initialized_split = true;
+        }
+        left_width = GetCanvasByIndex(0)->GetSize().x;
+    }
+    char message[64];
+    std::snprintf(message, sizeof message, "LAYOUT %d %d", g_canvasConfig, left_width);
+    reply(message);
+}
+
+void route()
+{
+    if (g_canvasConfig != 1)
+        return;
+    auto *canvas = reinterpret_cast<ChartCanvas *>(GetCanvasByIndex(1));
+    if (!canvas)
+        return;
+    if (drew_route && g_brouteCreating)
+        canvas->FinishRoute();
+    else if (!g_brouteCreating) {
+        canvas->StartRoute();
+        drew_route = true;
+    }
+    if (!g_brouteCreating)
+        drew_route = false;
+    status();
 }
 
 void arm(const char *argument)
@@ -137,6 +212,10 @@ int poll(void *)
     const std::string_view input(command, count);
     if (input == "status") {
         status();
+    } else if (input == "layout 1" || input == "layout 0") {
+        layout(input.back() == '1' ? 1 : 0);
+    } else if (input == "route") {
+        route();
     } else if (input.starts_with("arm ")) {
         arm(command + 4);
     } else if (input == "stop" && owns_watch()) {

@@ -1,4 +1,5 @@
 """Host the OpenCPN desktop window and translate touchscreen pinch to chart zoom."""
+from collections import deque
 import math
 import mmap
 import os
@@ -11,7 +12,7 @@ import tempfile
 import time
 import tkinter as tk
 
-from visuals import AMBER, BG, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED
 
 
 class Pinch:
@@ -41,27 +42,49 @@ class Pinch:
         return 1 if factor >= 1.18 else -1
 
 
+class GPSHistory:
+    def __init__(self):
+        self.samples = deque()
+
+    def update(self, now, speed, course):
+        self.samples.append((now, speed, course))
+        while self.samples[0][0] < now - 3600:
+            self.samples.popleft()
+
+    def readings(self, now):
+        if not self.samples or now - self.samples[-1][0] > 3:
+            return None, None, None
+        speeds, recent, headings = [], [], []
+        for stamp, speed, course in self.samples:
+            if stamp < now - 3600:
+                continue
+            if math.isfinite(speed):
+                speeds.append(speed)
+                if stamp >= now - 15:
+                    recent.append(speed)
+            if stamp >= now - 10 and math.isfinite(course):
+                headings.append(math.radians(course))
+        average = sum(speeds) / len(speeds) if speeds and recent else None
+        current = sum(recent) / len(recent) if recent else None
+        x = sum(math.cos(angle) for angle in headings)
+        y = sum(math.sin(angle) for angle in headings)
+        course = math.degrees(math.atan2(y, x)) % 360 if math.hypot(x, y) > 1e-6 else None
+        if not math.isfinite(self.samples[-1][1]):
+            current = average = None
+        if not math.isfinite(self.samples[-1][2]):
+            course = None
+        return current, average, course
+
+
 class Navigation(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
         self.rowconfigure(1, weight=1)
         self.columnconfigure((0, 1), weight=1, uniform="navigation")
-        self.footer = tk.Frame(self, bg=BG)
-        metrics = tk.Frame(self.footer, bg=PANEL, padx=12, pady=6)
-        metrics.pack(side="left", padx=12, pady=5)
-        self.readouts = {}
-        for column, (key, caption, color) in enumerate((
-            ("solar", "Solar", AMBER), ("soc", "Battery", GREEN), ("current", "Net current", GREEN),
-        )):
-            field = tk.Frame(metrics, bg=PANEL)
-            field.grid(row=0, column=column, padx=(0, 14) if column < 2 else 0)
-            tk.Label(field, text=caption, bg=PANEL, fg=MUTED, font=(FONT, -11)).pack(side="left")
-            reading = tk.StringVar(self, "–")
-            self.readouts[key] = reading
-            tk.Label(field, textvariable=reading, bg=PANEL, fg=color,
-                     font=(FONT, -14, "bold")).pack(side="left", padx=(5, 0))
+        self.readouts = {key: tk.StringVar(self, "-") for key in ("solar", "soc", "current")}
         self.host = tk.Frame(self, bg=PANEL, highlightthickness=0)
         self.host.bind("<Configure>", self.resize)
+        self.window = None
         self.anchor_socket = None
         self.anchor_mode = False
         self.anchor_state = "offline"
@@ -72,6 +95,14 @@ class Navigation(tk.Frame):
         self.anchor_error = ""
         self.anchor_error_until = 0
         self.anchor_pending = False
+        self.layout_mode = None
+        self.layout_due = 0
+        self.chart_split = 0
+        self.gps = GPSHistory()
+        self.gps_live = False
+        self.gps_draw_due = 0
+        self.route_active = False
+        self.build_instruments()
         self.build_anchor_panel()
         self.set_anchor_layout(False)
         self.message = tk.Frame(self.host, bg=PANEL)
@@ -82,7 +113,6 @@ class Navigation(tk.Frame):
                                bg=GRID, fg=INK, relief="flat", padx=12, pady=5)
         self.process = None
         self.display = None
-        self.window = None
         self.timer = None
         self.started = 0
         self.touch = None
@@ -94,6 +124,53 @@ class Navigation(tk.Frame):
         self.multitouch = False
         self.context_file = None
         self.context_state = None
+
+    def build_instruments(self):
+        self.instruments = tk.Frame(self.host, bg=PANEL, padx=12, pady=8, highlightthickness=1,
+                                    highlightbackground=GRID)
+        self.speed = tk.StringVar(self, "–")
+        self.hour_speed = tk.StringVar(self, "–")
+        self.course = tk.StringVar(self, "–")
+        for column, (caption, value, color) in enumerate((
+            ("SOG", self.speed, GREEN), ("GPS course", self.course, BLUE),
+        )):
+            field = tk.Frame(self.instruments, bg=PANEL)
+            field.grid(row=0, column=column, sticky="nw", padx=(0, 14) if column == 0 else 0)
+            tk.Label(field, text=caption, fg=MUTED, bg=PANEL, font=(FONT, -12, "bold")).pack(anchor="w")
+            tk.Label(field, textvariable=value, fg=color, bg=PANEL, font=(FONT, -32, "bold")).pack(anchor="w")
+        secondary = tk.Frame(self.instruments, bg=PANEL)
+        secondary.grid(row=1, column=0, columnspan=2, sticky="ew")
+        tk.Label(secondary, text="15 sec avrg", fg=MUTED, bg=PANEL, font=(FONT, -10)).pack(side="left")
+        tk.Label(secondary, textvariable=self.hour_speed, fg=INK, bg=PANEL,
+                 font=(FONT, -12, "bold")).pack(side="right")
+        self.route_button = tk.Button(self.host, text="Create Route", command=lambda: self.send_anchor("route"),
+                                      bg=PANEL, fg=BLUE, activebackground=BLUE, activeforeground=BG,
+                                      font=(FONT, -16, "bold"), relief="flat", bd=0, padx=12, pady=8,
+                                      highlightthickness=1, highlightbackground=BLUE,
+                                      disabledforeground=MUTED, cursor="hand2")
+
+    def update_instruments(self, now):
+        speed, average, course = self.gps.readings(now) if self.gps_live else (None, None, None)
+        for variable, reading in (
+            (self.speed, f"{speed:.1f} kn" if speed is not None else "– kn"),
+            (self.hour_speed, f"1 hr avg  {average:.1f} kn" if average is not None else "1 hr avg  –"),
+            (self.course, f"{round(course)%360:03d}°" if course is not None else "–°"),
+        ):
+            if variable.get() != reading:
+                variable.set(reading)
+
+    def place_instruments(self):
+        if self.anchor_mode or self.window is None:
+            self.instruments.place_forget()
+            self.route_button.place_forget()
+            return
+        self.instruments.place(x=50, y=10)
+        self.instruments.lift()
+        if self.layout_mode == 1:
+            self.route_button.place(relx=1, x=-12, rely=1, y=-42, anchor="se")
+            self.route_button.lift()
+        else:
+            self.route_button.place_forget()
 
     def build_anchor_panel(self):
         self.energy_panel = tk.Frame(self, bg=BG)
@@ -151,8 +228,9 @@ class Navigation(tk.Frame):
 
     def set_anchor_layout(self, enabled):
         self.anchor_mode = enabled
+        self.layout_due = 0
+        self.place_instruments()
         if enabled:
-            self.footer.grid_remove()
             self.energy_panel.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(12, 4))
             self.anchor_tools.grid(row=0, column=1, sticky="ew", padx=(4, 12), pady=(0, 5))
             self.host.grid(row=1, column=1, columnspan=1, sticky="nsew", padx=(4, 12))
@@ -160,7 +238,6 @@ class Navigation(tk.Frame):
             self.energy_panel.grid_remove()
             self.anchor_tools.grid_remove()
             self.host.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12)
-            self.footer.grid(row=2, column=0, columnspan=2, sticky="ew")
 
     def launch_opencpn(self, command):
         env = dict(os.environ, GDK_BACKEND="x11")
@@ -217,6 +294,11 @@ class Navigation(tk.Frame):
             self.anchor_state = "offline"
         self.anchor_pending = False
         self.anchor_gps = False
+        self.gps_live = False
+        self.gps_draw_due = 0
+        self.layout_mode = None
+        self.chart_split = 0
+        self.place_instruments()
 
     def send_anchor(self, command):
         if self.anchor_socket is None:
@@ -257,14 +339,29 @@ class Navigation(tk.Frame):
                     if not message:
                         self.close_anchor_socket()
                         break
-                    self.anchor_pending = False
                     if message.startswith("ERROR "):
+                        self.anchor_pending = False
                         self.anchor_error = message[6:]
                         self.anchor_error_until = now+5
                     elif message.startswith("STATE "):
-                        _, gps, self.anchor_state, radius = message.split()
+                        _, gps, self.anchor_state, radius, *navigation = message.split()
+                        self.anchor_pending = False
                         self.anchor_gps, self.anchor_radius = gps == "1", int(radius)
                         self.anchor_last = now
+                        if navigation:
+                            sog, cog, route_active = navigation
+                            if not self.gps.samples or now - self.gps.samples[-1][0] >= .5 or gps == "0":
+                                self.gps.update(now, float(sog), float(cog))
+                            self.gps_live = self.anchor_gps
+                            self.gps_draw_due = 0
+                            self.route_active = route_active == "1"
+                    elif message.startswith("LAYOUT "):
+                        _, mode, split = message.split()
+                        chart_mode = int(mode)
+                        if self.layout_mode != chart_mode:
+                            self.layout_mode = chart_mode
+                            self.place_instruments()
+                        self.chart_split = int(split)
             except BlockingIOError:
                 pass
             except (OSError, ValueError):
@@ -272,7 +369,18 @@ class Navigation(tk.Frame):
             if now >= self.anchor_next_poll:
                 self.send_anchor("status")
                 self.anchor_next_poll = now+1
+            if self.window is not None and self.winfo_ismapped() and now >= self.layout_due:
+                self.send_anchor("layout 0" if self.anchor_mode else "layout 1")
+                self.layout_due = now+1
         live = self.anchor_socket is not None and now-self.anchor_last < 3
+        if not self.anchor_mode and self.winfo_ismapped():
+            if now >= self.gps_draw_due:
+                self.update_instruments(now)
+                self.gps_draw_due = now + 1
+            route_text = "Finish Route" if self.route_active else "Create Route"
+            route_state = "normal" if live and self.layout_mode == 1 else "disabled"
+            if self.route_button.cget("text") != route_text or self.route_button.cget("state") != route_state:
+                self.route_button.configure(text=route_text, state=route_state)
         state = self.anchor_state
         armed = state in ("armed", "alarm")
         attention = state == "alarm" or (armed and not live)
@@ -401,6 +509,7 @@ class Navigation(tk.Frame):
                     window.map()
                     self.display.sync()
                     self.message.place_forget()
+                    self.place_instruments()
                 elif time.monotonic()-self.started > 10:
                     self.status.set("Waiting for OpenCPN. Complete any startup dialog to open the chart.")
             except OSError as error:
@@ -425,6 +534,7 @@ class Navigation(tk.Frame):
             self.window.configure(width=max(1, self.host.winfo_width()),
                                   height=max(1, self.host.winfo_height()), border_width=0)
             self.display.flush()
+            self.layout_due = 0
 
     def start_touch(self):
         try:
@@ -527,11 +637,16 @@ class Navigation(tk.Frame):
         if not all(left <= x < right and top <= y < bottom for x, y in points.values()):
             self.pinch.reset()
             return
+        split = left + self.chart_split if not self.anchor_mode and self.chart_split else right
+        if len({x < split for x, _ in points.values()}) != 1:
+            self.pinch.reset()
+            return
         step = self.pinch.step(points, time.monotonic())
         if not step:
             return
         pointer = self.root_window.query_pointer()
-        if not (left <= pointer.root_x < right and top <= pointer.root_y < bottom):
+        if not (left <= pointer.root_x < right and top <= pointer.root_y < bottom
+                and (pointer.root_x < split) == (next(iter(points.values()))[0] < split)):
             return
         target = self.display.create_resource_object("window", self.host.winfo_id())
         parent = target.query_tree().parent
