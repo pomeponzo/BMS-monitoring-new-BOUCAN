@@ -197,6 +197,9 @@ class App:
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
         root.minsize(min(720, screen_width), min(420, screen_height))
         root.geometry(f"{min(1200, screen_width)}x{min(720, screen_height)}")
+        self.startup_fullscreen = True
+        self.fullscreen_request = None
+        root.attributes("-fullscreen", True)
         root.bind("<F11>", lambda event: self.toggle_fullscreen())
         root.bind("<Escape>", lambda event: self.set_fullscreen(False))
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -227,14 +230,13 @@ class App:
         self.compact_header = False
         self.exit_button = HeaderAction(header, "Exit", self.close, RED, width=66)
         self.exit_button.place(in_=top, relx=1, rely=.5, anchor="e")
-        self.fullscreen_button = HeaderAction(header, "Windowed", self.toggle_fullscreen, GREEN, width=116)
+        self.fullscreen_button = HeaderAction(header, "Full screen", self.toggle_fullscreen, GREEN, width=116)
         self.fullscreen_button.place(in_=top, relx=1, rely=.5, x=-74, anchor="e")
         self.wifi = WifiIndicator(header)
         self.wifi.place(in_=top, relx=1, rely=.5, x=-198, anchor="e")
         tk.Misc.tkraise(self.exit_button, top)
         tk.Misc.tkraise(self.fullscreen_button, top)
         tk.Misc.tkraise(self.wifi, top)
-        self.set_fullscreen(True)
         self.active_tab = "Battery"
         self.tabs = {}
         for name in ("Battery", "Navigation", "Anchor", "Weather"):
@@ -301,12 +303,47 @@ class App:
         from transport import Worker
         self.worker=Worker(self.q);self.worker.start()
         self.tick()
+        root.after(350, self.confirm_startup_fullscreen, 8)
+
+    def fullscreen_active(self):
+        root = self.root
+        return (
+            root.winfo_viewable() and bool(root.attributes("-fullscreen"))
+            and root.winfo_width() >= root.winfo_screenwidth() - 1
+            and root.winfo_height() >= root.winfo_screenheight() - 1
+        )
+
+    def confirm_startup_fullscreen(self, retries):
+        if not self.startup_fullscreen:
+            return
+        if self.fullscreen_active() or not retries:
+            self.startup_fullscreen = False
+            return
+        if self.root.winfo_viewable():
+            self.apply_fullscreen(True)
+        self.root.after(1000, self.confirm_startup_fullscreen, retries-1)
+
+    def finish_fullscreen_request(self):
+        self.fullscreen_request = None
+        self.root.attributes("-fullscreen", True)
+
+    def apply_fullscreen(self, enabled):
+        if self.fullscreen_request is not None:
+            self.root.after_cancel(self.fullscreen_request)
+            self.fullscreen_request = None
+        if enabled and self.root.attributes("-fullscreen") and not self.fullscreen_active():
+            # XWayland can keep the fullscreen flag even when the initial size request was missed.
+            self.root.attributes("-fullscreen", False)
+            self.fullscreen_request = self.root.after(120, self.finish_fullscreen_request)
+        else:
+            self.root.attributes("-fullscreen", enabled)
+
     def set_fullscreen(self, enabled):
-        self.root.attributes("-fullscreen", enabled)
-        self.fullscreen_button.set_text("Windowed" if enabled else "Full screen")
+        self.startup_fullscreen = False
+        self.apply_fullscreen(enabled)
 
     def toggle_fullscreen(self):
-        self.set_fullscreen(not self.root.attributes("-fullscreen"))
+        self.set_fullscreen(not self.fullscreen_active())
 
     def show_tab(self, name):
         if name == self.active_tab:
@@ -427,6 +464,9 @@ class App:
         self.set("mos_status", "   ".join(mos_status))
     def tick(self):
         now=time.time()
+        window_action = "Windowed" if self.fullscreen_active() else "Full screen"
+        if self.fullscreen_button.name != window_action:
+            self.fullscreen_button.set_text(window_action)
         self.wifi.poll()
         try:
             while True:
