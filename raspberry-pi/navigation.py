@@ -74,6 +74,8 @@ class Navigation(tk.Frame):
         self.contacts = {}
         self.slot = 0
         self.pinch = Pinch()
+        self.context_guard = None
+        self.context_release = None
 
     def update_readouts(self, solar, battery):
         values = {
@@ -246,6 +248,33 @@ class Navigation(tk.Frame):
         self.contacts.clear()
         self.slot = 0
         self.pinch.reset()
+        self.release_context_guard()
+
+    def update_context_guard(self):
+        if len(self.contacts) >= 2:
+            if self.context_release is not None:
+                self.after_cancel(self.context_release)
+                self.context_release = None
+            if self.context_guard is None and self.window is not None and self.host.winfo_viewable():
+                host = self.display.create_resource_object("window", self.host.winfo_id())
+                # Raspberry Pi OS can emit a right click for a held touch. Consume
+                # that button over this chart only while a multi-touch sequence owns it.
+                host.grab_button(3, self.X.AnyModifier, False, 0,
+                                 self.X.GrabModeAsync, self.X.GrabModeAsync, self.X.NONE, self.X.NONE)
+                self.context_guard = host
+                self.display.flush()
+        elif not self.contacts and self.context_guard is not None and self.context_release is None:
+            # The compositor can emit the click as the last finger comes up.
+            self.context_release = self.after(250, self.release_context_guard)
+
+    def release_context_guard(self):
+        if self.context_release is not None:
+            self.after_cancel(self.context_release)
+            self.context_release = None
+        if self.context_guard is not None:
+            self.context_guard.ungrab_button(3, self.X.AnyModifier)
+            self.context_guard = None
+            self.display.flush()
 
     def touch_event(self, _fd, _mask):
         codes = self.evdev.ecodes
@@ -259,6 +288,7 @@ class Navigation(tk.Frame):
                             self.contacts.pop(self.slot, None)
                         else:
                             self.contacts[self.slot] = [event.value, None, None]
+                        self.update_context_guard()
                     elif self.slot in self.contacts:
                         if event.code == codes.ABS_MT_POSITION_X:
                             self.contacts[self.slot][1] = event.value
@@ -267,6 +297,7 @@ class Navigation(tk.Frame):
                 elif event.type == codes.EV_SYN and event.code == codes.SYN_DROPPED:
                     self.contacts.clear()
                     self.pinch.reset()
+                    self.update_context_guard()
                 elif event.type == codes.EV_SYN and event.code == codes.SYN_REPORT:
                     self.zoom()
         except BlockingIOError:
