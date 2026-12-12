@@ -38,6 +38,7 @@ public:
     void RefreshAllCanvas(bool);
     void CreateCanvasLayout(bool);
     void UpdateCanvasConfigDescriptors();
+    bool DoChartUpdate();
 };
 class OCPN_AUIManager : public wxAuiManager {
 public:
@@ -47,6 +48,7 @@ public:
 class ChartCanvas {
 public:
     void CreateMUIBar();
+    void ReloadVP(bool);
     void ZoomCanvasSimple(double);
     void StartRoute();
     void FinishRoute();
@@ -70,6 +72,8 @@ constexpr char prefix[] = "boucan-anchor-";
 int channel = -1;
 bool drew_route = false;
 bool initialized_split = false;
+bool layout_refresh_pending = false;
+wxSize layout_size;
 
 bool owns_watch()
 {
@@ -111,34 +115,62 @@ void status()
     reply(message);
 }
 
+int refresh_layout(void *)
+{
+    layout_refresh_pending = false;
+    auto *frame = g_pauimgr ? g_pauimgr->GetManagedWindow() : nullptr;
+    if (!gFrame || !frame || frame->IsBeingDeleted())
+        return 0;
+    // Canvas layout changes purge the chart cache. Rebuild the chart selection and
+    // viewport after GTK has resized the embedded panes.
+    gFrame->DoChartUpdate();
+    for (int i = 0; i <= g_canvasConfig; ++i) {
+        if (auto *canvas = GetCanvasByIndex(i))
+            reinterpret_cast<ChartCanvas *>(canvas)->ReloadVP(false);
+    }
+    gFrame->RefreshAllCanvas(false);
+    return 0;
+}
+
 void layout(int split)
 {
-    if (!gFrame || !g_pauimgr || !GetCanvasByIndex(0))
+    auto *frame = g_pauimgr ? g_pauimgr->GetManagedWindow() : nullptr;
+    if (!gFrame || !frame || !GetCanvasByIndex(0))
         return;
+    const wxSize size = frame->GetClientSize();
+    bool refresh = size != layout_size;
+    layout_size = size;
     if (g_canvasConfig != split && !g_brouteCreating) {
         gFrame->UpdateCanvasConfigDescriptors();
         g_canvasConfig = split;
         gFrame->CreateCanvasLayout(true);
         g_pauimgr->Update();
+        frame->SendSizeEvent(wxSEND_EVENT_POST);
         for (int i = 0; i <= split; ++i)
             reinterpret_cast<ChartCanvas *>(GetCanvasByIndex(i))->CreateMUIBar();
-        gFrame->RefreshAllCanvas(false);
+        refresh = true;
     }
     int left_width = 0;
     if (g_canvasConfig == 1) {
         wxWindow *right = GetCanvasByIndex(1);
         auto &pane = g_pauimgr->GetPane(right);
-        const int width = g_pauimgr->GetManagedWindow()->GetClientSize().x;
+        const int width = size.x;
         if (width > 0 && pane.IsOk()) {
             const int target = width / 3;
-            if (auto *dock = g_pauimgr->FindDock(pane); dock && dock->size != target)
+            if (auto *dock = g_pauimgr->FindDock(pane); dock && dock->size != target) {
                 g_pauimgr->SetDockSize(dock, target);
+                refresh = true;
+            }
         }
         if (!initialized_split && right->GetSize().x > 0) {
             reinterpret_cast<ChartCanvas *>(right)->ZoomCanvasSimple(0.5);
             initialized_split = true;
         }
         left_width = GetCanvasByIndex(0)->GetSize().x;
+    }
+    if (refresh && !layout_refresh_pending) {
+        layout_refresh_pending = true;
+        g_timeout_add(120, refresh_layout, nullptr);
     }
     char message[64];
     std::snprintf(message, sizeof message, "LAYOUT %d %d", g_canvasConfig, left_width);
