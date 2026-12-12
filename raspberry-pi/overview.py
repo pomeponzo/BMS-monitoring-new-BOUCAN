@@ -104,7 +104,7 @@ class Overview(tk.Canvas):
 
     def draw(self):
         width, height = self.winfo_width(), self.winfo_height()
-        if width < 470 or height < 280:
+        if width < 320 or height < 260:
             return
         layout = (width, height)
         resized = layout != self.layout
@@ -123,7 +123,7 @@ class Overview(tk.Canvas):
         top, gutter = (height - content_height) / 2, 16
         flow_height = min(310, max(136, (content_height - gutter) * .46))
         warning_height = 22 if warn_gap else 0
-        bridge = min(146, max(72, span * .12))
+        bridge = min(146, max(46, span * .12))
         tile = (span-2*bridge)/3
         readings = tuple(mppt.get(reg) for reg in (0x3100, 0x3101, 0x3102, 0x3104, 0x3105, 0x3106, 0x3111, 0x3201, 0x330C))
         battery_readings = None
@@ -264,14 +264,18 @@ class Overview(tk.Canvas):
             self.create_line(x+r*.28,y-r*.15,x+r*.28,y+r*.15,fill=color,width=2)
 
     def draw_chart(self, x, y, w, h, now, mode):
-        if h < 90:
+        compact = w < 240 and mode in ("soc", "bms")
+        if h < (112 if compact else 90):
             return
         card(self,x,y,w,h)
         title = {"soc":"Charge history", "bms":"Battery voltage", "pv":"Solar power"}[mode]
         label(self,x+16,y+22,title,15,bold=True)
         if mode in ("soc", "bms"):
-            self.chart_switch(x+w-109,y+11,"SOC","soc")
-            self.chart_switch(x+w-65,y+11,"Voltage","bms")
+            switch_y = y + (32 if compact else 11)
+            self.chart_switch(x+w-109,switch_y,"SOC","soc")
+            self.chart_switch(x+w-65,switch_y,"Voltage","bms")
+        plot_top = y + (77 if compact else 54)
+        legend_y = y + (66 if compact else 42)
         if mode == "pv":
             points = self.solar_history
             if not self.error and now-self.mppt_at < 10 and 0x3102 in self.mppt:
@@ -290,8 +294,8 @@ class Overview(tk.Canvas):
             samples = [value for timestamp,value in points if now-CHARGE_HISTORY <= timestamp <= now]
             low = max(0,min(80,floor((min(samples,default=20)-4)/10)*10))
             high = min(100,max(low+20,ceil((max(samples,default=100)+2)/10)*10))
-            label(self,x+16,y+42,"Last 3 days",10,MUTED)
-            return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
+            label(self,x+16,legend_y,"Last 3 days",10,MUTED)
+            return plot(self,(x+47,plot_top,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
                         window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=THREE_DAY_MARKS)
         if mode == "bms":
             series = [(self.history["bms"], GREEN), (self.history["mppt"], BLUE)]
@@ -299,19 +303,19 @@ class Overview(tk.Canvas):
             low=floor(min(samples,default=12)*2)/2
             high=max(low+.5,ceil(max(samples,default=13)*2)/2)
             unit, limits, response = "V", (low, high), 2.5
-            label(self,x+16,y+40,"BMS",10,GREEN)
-            label(self,x+53,y+40,"MPPT",10,BLUE)
+            label(self,x+16,legend_y,"BMS",10,GREEN)
+            label(self,x+53,legend_y,"MPPT",10,BLUE)
             bms = self.app.last
             if (w >= 400 and bms and self.app.link and now-self.app.stamp < 8 and not self.error
                     and abs(self.app.stamp-self.mppt_at) <= 4 and {0x3104, 0x3105} <= self.mppt.keys()):
                 voltage = metric(self.mppt[0x3104]-bms["voltage"],"V",2,True)
                 current = metric(self.mppt[0x3105]-bms["current"],"A",1,True)
                 label(self,x+96,y+40,f"Δ {voltage}  ·  {current}",10,MUTED)
-        label(self,x+w-17,y+43,unit,10,MUTED,anchor="e")
+        label(self,x+w-17,legend_y,unit,10,MUTED,anchor="e")
         first = min((p[0][0] for p,_ in series if p), default=now)
         elapsed = now-first
         duration = next((window for window in (60, 120, 300) if elapsed <= window), HISTORY)
-        return plot(self,(x+47,y+54,x+w-16,y+h-29),series,now,duration,limits,unit,
+        return plot(self,(x+47,plot_top,x+w-16,y+h-29),series,now,duration,limits,unit,
                     window=f"{duration//60} min ago",max_gap=8.5,response=response)
 
     def chart_switch(self, x, y, text, mode):

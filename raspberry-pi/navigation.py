@@ -11,7 +11,7 @@ import tempfile
 import time
 import tkinter as tk
 
-from visuals import AMBER, BG, FONT, GREEN, GRID, INK, MUTED, PANEL
+from visuals import AMBER, BG, FONT, GREEN, GRID, INK, MUTED, PANEL, RED
 
 
 class Pinch:
@@ -44,7 +44,7 @@ class Pinch:
 class Navigation(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
-        self.rowconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
         self.columnconfigure((0, 1), weight=1, uniform="navigation")
         self.footer = tk.Frame(self, bg=BG)
         metrics = tk.Frame(self.footer, bg=PANEL, padx=12, pady=6)
@@ -97,24 +97,6 @@ class Navigation(tk.Frame):
 
     def build_anchor_panel(self):
         self.energy_panel = tk.Frame(self, bg=BG)
-        self.solar_today = tk.StringVar(self, "–")
-        self.battery_voltage = tk.StringVar(self, "–")
-        for title, primary, color, details in (
-            ("Solar power", self.readouts["solar"], AMBER, (("Today", self.solar_today),)),
-            ("Battery", self.readouts["soc"], GREEN,
-             (("Net current", self.readouts["current"]), ("Voltage", self.battery_voltage))),
-        ):
-            tile = tk.Frame(self.energy_panel, bg=PANEL, padx=17, pady=14)
-            tile.pack(fill="both", expand=True, pady=(0, 8))
-            tk.Label(tile, text=title, bg=PANEL, fg=INK, font=(FONT, -16, "bold")).pack(anchor="w")
-            tk.Label(tile, textvariable=primary, bg=PANEL, fg=color,
-                     font=(FONT, -44, "bold")).pack(anchor="w", pady=(4, 8))
-            for name, reading in details:
-                row = tk.Frame(tile, bg=PANEL)
-                row.pack(fill="x", pady=2)
-                tk.Label(row, text=name, bg=PANEL, fg=MUTED, font=(FONT, -13)).pack(side="left")
-                tk.Label(row, textvariable=reading, bg=PANEL, fg=INK,
-                         font=(FONT, -14, "bold")).pack(side="right")
 
         self.anchor_tools = tk.Frame(self, bg=PANEL, padx=10, pady=7)
         settings = tk.Frame(self.anchor_tools, bg=PANEL)
@@ -122,10 +104,11 @@ class Navigation(tk.Frame):
         tk.Label(settings, text="Radius (m)", bg=PANEL, fg=INK, font=(FONT, -12)).pack(side="left")
         self.radius_input = tk.StringVar(self, "50")
         tk.Entry(settings, textvariable=self.radius_input, width=5, bg=BG, fg=INK,
-                 insertbackground=INK, font=(FONT, -15)).pack(side="left", padx=6)
+                 insertbackground=INK, font=(FONT, -15)).pack(side="left", padx=6, ipady=4)
         for radius in (25, 50, 100):
             tk.Button(settings, text=str(radius), command=lambda value=radius: self.radius_input.set(str(value)),
-                      bg=GRID, fg=INK, relief="flat", padx=6, pady=4).pack(side="left", padx=2)
+                      bg=GRID, fg=INK, relief="flat", font=(FONT, -13, "bold"),
+                      padx=5, pady=8).pack(side="left", expand=True, fill="x", padx=2)
         self.anchor_button = tk.Button(self.anchor_tools, text="Arm Anchor Watch", command=self.change_anchor,
                                        bg=GREEN, fg=BG, disabledforeground=MUTED, relief="flat",
                                        font=(FONT, -16, "bold"), pady=8, state="disabled")
@@ -141,13 +124,13 @@ class Navigation(tk.Frame):
         if enabled:
             self.footer.grid_remove()
             self.energy_panel.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(12, 4))
-            self.host.grid(row=0, column=1, columnspan=1, sticky="nsew", padx=(4, 12))
-            self.anchor_tools.grid(row=1, column=1, sticky="ew", padx=(4, 12), pady=(5, 7))
+            self.anchor_tools.grid(row=0, column=1, sticky="ew", padx=(4, 12), pady=(0, 5))
+            self.host.grid(row=1, column=1, columnspan=1, sticky="nsew", padx=(4, 12))
         else:
             self.energy_panel.grid_remove()
             self.anchor_tools.grid_remove()
-            self.host.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=12)
-            self.footer.grid(row=1, column=0, columnspan=2, sticky="ew")
+            self.host.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12)
+            self.footer.grid(row=2, column=0, columnspan=2, sticky="ew")
 
     def launch_opencpn(self, command):
         env = dict(os.environ, GDK_BACKEND="x11")
@@ -186,7 +169,7 @@ class Navigation(tk.Frame):
             if peer is not None:
                 peer.close()
 
-    def update_readouts(self, solar, battery, today=None):
+    def update_readouts(self, solar, battery):
         values = {
             "solar": f"{solar:.0f} W" if solar is not None else "–",
             "soc": f"{battery['soc']:.1f}%" if battery else "–",
@@ -195,8 +178,6 @@ class Navigation(tk.Frame):
         for key, value in values.items():
             if self.readouts[key].get() != value:
                 self.readouts[key].set(value)
-        self.solar_today.set(f"{today:.2f} kWh" if today is not None else "–")
-        self.battery_voltage.set(f"{battery['voltage']:.1f} V" if battery else "–")
 
     def close_anchor_socket(self):
         if self.anchor_socket is not None:

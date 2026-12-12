@@ -144,8 +144,10 @@ class App:
         self.view_button = self.btn(energy_tools, "Battery details", self.switch_view)
         self.view_button.pack(side="left", padx=(0, 4))
         self.btn(energy_tools,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="left",padx=4)
-        self.btn(energy_tools,"MPPT Settings",lambda:self.overview.open_settings()).pack(side="left",padx=4)
-        self.btn(energy_tools,"History",self.history).pack(side="left",padx=4)
+        self.settings_button = self.btn(energy_tools,"MPPT Settings",lambda:self.overview.open_settings())
+        self.settings_button.pack(side="left",padx=4)
+        self.history_button = self.btn(energy_tools,"History",self.history)
+        self.history_button.pack(side="left",padx=4)
         self.status_label=self.var(energy_tools,"state","BMS · Starting",MUTED,12)
         self.status_label.pack(side="right",padx=(10,0))
         main=self.battery_view=tk.Frame(self.energy,bg=BG)
@@ -172,13 +174,16 @@ class App:
         self.var(left,"cells","Cells —",INK,11).pack(anchor="w",pady=(2,0))
         self.var(left,"delta","",MUTED,10).pack(anchor="w")
         self.var(left,"cycles","",MUTED,10).pack(anchor="w")
-        controls=tk.Frame(left,bg=BG);controls.pack(fill="x",pady=(6,2))
+        controls=self.mos_controls=tk.Frame(left,bg=BG)
+        controls.pack(fill="x",pady=(6,2))
+        self.mos_readout=self.var(left,"mos_status","Charge –   Discharge –",MUTED,10)
         self.mos={}
         for key in ("charge","discharge"):
             b=self.btn(controls,key.title()+" —",lambda k=key:self.confirm(k))
             b.pack(side="left",fill="x",expand=True,padx=2)
             b.configure(state="disabled");self.mos[key]=b
-        self.var(left,"alarm","No current data",MUTED,10,wrap=360).pack(anchor="w",fill="x",pady=4)
+        self.alarm_label=self.var(left,"alarm","No current data",MUTED,10,wrap=360)
+        self.alarm_label.pack(anchor="w",fill="x",pady=4)
         self.var(left,"detail","",MUTED,9,wrap=360).pack(anchor="w",fill="x")
         self.plot24=Plot(right,"Discharge · 24 h",86400)
         self.plot60=Plot(right,"Discharge · 60 s",60)
@@ -199,13 +204,23 @@ class App:
             return
         self.active_tab = name
         self.last_draw = 0
+        self.energy.pack_forget()
         if name in ("Navigation", "Anchor"):
-            self.energy.pack_forget()
             self.navigation.set_anchor_layout(name == "Anchor")
             self.navigation.pack(fill="both", expand=True, pady=(8, 0))
             self.navigation.open()
         else:
             self.navigation.hide()
+        if name == "Anchor":
+            self.settings_button.pack_forget()
+            self.mos_controls.pack_forget()
+            self.mos_readout.pack(anchor="w", pady=(6, 2), before=self.alarm_label)
+            self.energy.pack(in_=self.navigation.energy_panel, fill="both", expand=True)
+            self.energy.lift(self.navigation)
+        elif name == "Battery":
+            self.settings_button.pack(side="left", padx=4, before=self.history_button)
+            self.mos_readout.pack_forget()
+            self.mos_controls.pack(fill="x", pady=(6, 2), before=self.alarm_label)
             self.energy.pack(fill="both", expand=True)
         for tab, button in self.tabs.items():
             button.configure(bg=INK if tab == name else GRID, fg=BG if tab == name else INK)
@@ -230,7 +245,7 @@ class App:
     def btn(self,parent,text,command):
         return tk.Button(parent,text=text,command=command,bg=GRID,fg=INK,activebackground=GREEN,activeforeground=BG,relief="flat",padx=8,pady=5,font=(FONT,-12,"bold"),disabledforeground=MUTED,highlightthickness=0,cursor="hand2")
     def confirm(self,key):
-        if self.pending or not self.link or not self.last or time.time()-self.stamp>8:return
+        if self.active_tab != "Battery" or self.pending or not self.link or not self.last or time.time()-self.stamp>8:return
         enabled=not self.last[key]
         action=("Enable" if enabled else "Disable")+" "+key
         impact = "" if enabled else ("\nCharging may stop." if key == "charge" else "\nConnected loads may lose power.")
@@ -255,7 +270,10 @@ class App:
         self.set("cycles",f'{s["cycles"]} cycles'+(" · Balancing" if s["balancing"] else ""))
         self.set("alarm"," · ".join(s["alarms"]) if s["alarms"] else "No active alarms")
         self.set("detail","")
-        for k,b in self.mos.items(): b.configure(text=k.title()+(" on" if s[k] else " off"))
+        mos_status = [key.title() + (" on" if s[key] else " off") for key in self.mos]
+        for button, status in zip(self.mos.values(), mos_status):
+            button.configure(text=status)
+        self.set("mos_status", "   ".join(mos_status))
     def tick(self):
         now=time.time()
         try:
@@ -318,7 +336,7 @@ class App:
                 self.plot60.draw(list(self.recent),now)
             else:
                 solar = self.overview.mppt if not self.overview.error and now-self.overview.mppt_at < 10 else {}
-                self.navigation.update_readouts(solar.get(0x3102), self.last if fresh else None, solar.get(0x330C))
+                self.navigation.update_readouts(solar.get(0x3102), self.last if fresh else None)
         self.root.after(200,self.tick)
     def history(self):
         events=self.store.events()
