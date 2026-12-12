@@ -19,12 +19,12 @@ Journal records are read-only and saved persistently; export is from the History
 Alarm mapping uses D2 register 0x3A-0x3D byte order documented in https://github.com/fl4p/batmon-ha/blob/master/doc/dev/DALY_PROTOCOL.md. Unknown bits are explicitly identified. Journal parsing follows the Android edition.
 MOS control is manual, confirmed and checked by status readback; no automatic writes. This protocol is not verified on every firmware.
 
-## Tableau de bord énergie
+## Energy dashboard
 
-Le tableau de bord s’ouvre en plein écran et se lance au démarrage de la session graphique avec `bash install.sh --autostart`. Les détails BMS et le journal restent accessibles depuis la barre du haut.
+The dashboard opens in full screen and starts with the desktop session when installed with `bash install.sh --autostart`. The top bar opens the BMS details and history, and the **Quit** button closes Boucan.
 
-Le MP3749 est lu à 115200 bauds, adresse 1, via un adaptateur USB–RS485. L’application privilégie un adaptateur FTDI unique. Pour choisir un port précis, lancer `BOUCAN_MPPT_PORT=/dev/serial/by-id/<identifiant> ~/.local/bin/boucan-monitor`. Le compte doit avoir accès au port série, généralement via le groupe `dialout`.
+Boucan polls the MP3749 at 115200 baud, address 1, over a USB–RS485 adapter. It prefers a single FTDI adapter. To select a specific port, run `BOUCAN_MPPT_PORT=/dev/serial/by-id/<identifier> ~/.local/bin/boucan-monitor`. The account needs access to the serial port, typically through the `dialout` group.
 
-Le tableau de bord suit le trajet Solar → MPPT → Battery. Entre les appareils, il affiche l'écart puissance de sortie MPPT moins puissance photovoltaïque, puis l'écart tension MPPT moins tension BMS et sa moyenne glissante sur dix minutes. Les deux tensions sont comparées lorsque leurs relevés sont espacés de quatre secondes au maximum. L'historique du SOC couvre les trois derniers jours, avec des interruptions quand les mesures manquent.
+The dashboard follows Solar → MPPT → Battery. It highlights MPPT charge current, battery net current and battery state of charge. Between the devices it shows MPPT output power minus PV input power, then MPPT voltage minus BMS voltage with a ten-minute rolling average. The voltage comparison uses readings at most four seconds apart. The SOC chart covers the last three days and shows gaps when readings are missing.
 
-Les réglages du régulateur sont lus et relus selon le protocole utilisé dans l’application Windows. Toute écriture demande une confirmation.
+Controller settings use the same reads and readback checks as the Windows app. All writes require confirmation.

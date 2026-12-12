@@ -111,39 +111,39 @@ class Overview(tk.Canvas):
         pv = mppt.get(0x3102)
         output = mppt.get(0x3106)
         conversion = output-pv if pv is not None and output is not None else None
-        self.draw_device(positions[0], top, tile, flow_height, "Solaire", AMBER,
-                         metric(pv, "W", 0), "Entrée PV" if mppt else "Hors ligne",
-                         (("Tension", metric(mppt.get(0x3100), "V")),
-                          ("Courant", metric(mppt.get(0x3101), "A")),
-                          ("Jour", metric(mppt.get(0x330C), "kWh", 2))))
-        mode = ("Veille", "Float", "Boost", "Égalisation")
-        mppt_status = mode[(int(mppt[0x3201]) >> 2) & 3] if 0x3201 in mppt else ("Sortie" if mppt else "Hors ligne")
+        self.draw_device(positions[0], top, tile, flow_height, "Solar", AMBER,
+                         metric(pv, "W", 0), "PV input" if mppt else "Offline",
+                         (("Voltage", metric(mppt.get(0x3100), "V")),
+                          ("Current", metric(mppt.get(0x3101), "A")),
+                          ("Today", metric(mppt.get(0x330C), "kWh", 2))))
+        mode = ("Idle", "Float", "Boost", "Equalize")
+        mppt_status = mode[(int(mppt[0x3201]) >> 2) & 3] if 0x3201 in mppt else ("Output" if mppt else "Offline")
         self.draw_device(positions[1], top, tile, flow_height, "MPPT", BLUE,
                          metric(output, "W", 0), mppt_status,
-                         (("Tension", metric(mppt.get(0x3104), "V", 2)),
-                          ("Courant", metric(mppt.get(0x3105), "A")),
-                          ("Temp.", metric(mppt.get(0x3111), "°C", 0))))
+                         (("Voltage", metric(mppt.get(0x3104), "V", 2)),
+                          ("Temp.", metric(mppt.get(0x3111), "°C", 0))),
+                         current=("Charge current", metric(mppt.get(0x3105), "A")))
 
         soc = battery["soc"] if battery is not None else None
         accent = GREEN if soc is None or soc > 35 else AMBER if soc > 15 else RED
-        state = "Dernier relevé" if battery else "Hors ligne"
+        state = "Last reading" if battery else "Offline"
         if fresh:
             current = battery["current"]
-            state = "En charge" if current > .3 else "En décharge" if current < -.3 else "Au repos"
-        entries = (("Tension", metric(battery["voltage"] if battery else None, "V", 2)),
-                   ("Courant net", metric(battery["current"] if battery else None, "A", 1, True)),
-                   ("Restant", metric(battery["remaining"] if battery else None, "Ah")))
-        self.draw_device(positions[2], top, tile, flow_height, "Batterie", accent,
+            state = "Charging" if current > .3 else "Discharging" if current < -.3 else "Idle"
+        entries = (("Voltage", metric(battery["voltage"] if battery else None, "V", 2)),
+                   ("Remaining", metric(battery["remaining"] if battery else None, "Ah")))
+        self.draw_device(positions[2], top, tile, flow_height, "Battery", accent,
                          f"{soc:.1f}%" if soc is not None else "-", state, entries,
+                         current=("Net current", metric(battery["current"] if battery else None, "A", 1, True)),
                          soc=soc, fresh=fresh)
         if fresh and battery["alarms"]:
-            label(self,positions[2]+tile-12,top+12,f"Alertes · {len(battery['alarms'])}",10,RED,anchor="e")
+            label(self,positions[2]+tile-12,top+12,f"Alerts · {len(battery['alarms'])}",10,RED,anchor="e")
 
-        self.draw_bridge(positions[0]+tile, top, bridge, flow_height, "Δ puissance",
+        self.draw_bridge(positions[0]+tile, top, bridge, flow_height, "Power Δ",
                          metric(conversion,"W",0,True), AMBER)
         gaps = self.gap_points(now)
         average = fmean(value for _,value in gaps) if gaps else None
-        self.draw_bridge(positions[1]+tile, top, bridge, flow_height, "Δ tension",
+        self.draw_bridge(positions[1]+tile, top, bridge, flow_height, "Voltage Δ",
                          metric(self.live_gap(now),"V",2,True), BLUE,
                          metric(average,"V",2,True))
 
@@ -153,28 +153,36 @@ class Overview(tk.Canvas):
         self.draw_chart(start,chart_y,chart_width,chart_height,now,self.chart_mode)
         self.draw_chart(start+chart_width+gutter,chart_y,chart_width,chart_height,now,self.side_chart)
 
-    def draw_device(self, x, y, w, h, title, accent, reading, state, entries, *, soc=None, fresh=True):
-        battery = title == "Batterie"
+    def draw_device(self, x, y, w, h, title, accent, reading, state, entries, *, current=None, soc=None, fresh=True):
+        battery = title == "Battery"
         card(self,x,y,w,h,fill=HERO if battery else PANEL,outline="#315046" if battery else GRID)
         center = x+w/2
-        icon_y = y+h*.16
-        self.draw_icon(center,icon_y,min(21,h*.085),title,accent)
-        label(self,center,y+h*.30,title,min(18,h*.095),INK,anchor="center",bold=True)
-        size = min(65 if battery else 47,h*(.235 if battery else .20),(w-18)/(3.7 if battery else 4.2))
-        label(self,center,y+h*.48,reading, size, accent if fresh else MUTED,anchor="center",bold=True)
-        label(self,center,y+h*.63,state,min(13,h*.08),MUTED,anchor="center")
+        self.draw_icon(center,y+h*.12,min(21,h*.085),title,accent)
+        label(self,center,y+h*.25,title,min(18,h*.095),INK,anchor="center",bold=True)
+        color = accent if fresh else MUTED
+        size = min(78 if battery else 47, h*(.28 if battery else .20), (w-20)/4)
+        label(self,center,y+h*.43,reading,size,color,anchor="center",bold=True)
+        label(self,center,y+h*.58,state,min(13,h*.08),MUTED,anchor="center")
         if battery:
-            left, right = x+w*.26, x+w*.74
-            progress_y = y+h*.705
-            self.create_line(left,progress_y,right,progress_y,fill="#28443d",width=3,capstyle="round")
+            left, right = x+w*.22, x+w*.78
+            progress_y = y+h*.635
+            self.create_line(left,progress_y,right,progress_y,fill="#28443d",width=4,capstyle="round")
             if soc is not None and soc > 0:
                 self.create_line(left,progress_y,left+(right-left)*min(soc/100,1),progress_y,
-                                 fill=accent if fresh else MUTED,width=3,capstyle="round")
-        self.create_line(x+12,y+h*.765,x+w-12,y+h*.765,fill=GRID)
+                                 fill=color,width=4,capstyle="round")
+        if current:
+            current_label, current_value = current
+            if w < 150:
+                current_label = current_label.split()[0]
+            card(self,x+10,y+h*.675,w-20,h*.145,fill="#213730" if battery else "#1c2c40",radius=7)
+            label(self,x+14,y+h*.748,current_label,min(12,w/18),INK)
+            label(self,x+w-14,y+h*.748,current_value,min(25,h*.113,(w-40)/8),color,anchor="e",bold=True)
+        else:
+            self.create_line(x+12,y+h*.82,x+w-12,y+h*.82,fill=GRID)
         for i,(name,value) in enumerate(entries):
             px=x+(i+.5)*w/len(entries)
-            label(self,px,y+h*.83,name,min(12,w/21),MUTED,anchor="center")
-            label(self,px,y+h*.925,value,min(17,w/13,h*.10),INK if fresh else MUTED,anchor="center",bold=True)
+            label(self,px,y+h*.865,name,min(12,w/21),MUTED,anchor="center")
+            label(self,px,y+h*.94,value,min(17,w/13,h*.10),INK if fresh else MUTED,anchor="center",bold=True)
 
     def draw_bridge(self, x, y, w, h, title, value, accent, average=None):
         center = x+w/2
@@ -185,11 +193,11 @@ class Overview(tk.Canvas):
         label(self,center,level-48,title,min(11,w/8),MUTED,anchor="center")
         label(self,center,level-20,value,min(18,w/5),accent,anchor="center",bold=True)
         if average is not None:
-            label(self,center,level+20,"Moy. 10 min",10,MUTED,anchor="center")
+            label(self,center,level+20,"10-min avg",10,MUTED,anchor="center")
             label(self,center,level+36,average,12,INK,anchor="center")
 
     def draw_icon(self, x, y, r, name, color):
-        if name == "Solaire":
+        if name == "Solar":
             self.create_oval(x-r*.19,y-r*.72,x+r*.19,y-r*.34,outline=color,width=2)
             self.create_line(x-r*.78,y+r*.32,x-r*.56,y-r*.13,x+r*.56,y-r*.13,x+r*.78,y+r*.32,
                              x-r*.78,y+r*.32,fill=color,width=2,joinstyle="round")
@@ -215,21 +223,21 @@ class Overview(tk.Canvas):
         if h < 90:
             return
         card(self,x,y,w,h)
-        title = {"soc":"Historique de charge", "bms":"Tension batterie",
-                 "pv":"Puissance solaire", "gap":"Écart de tension"}[mode]
+        title = {"soc":"Charge history", "bms":"Battery voltage",
+                 "pv":"Solar power", "gap":"Voltage gap"}[mode]
         label(self,x+16,y+22,title,15,bold=True)
         if mode in ("soc", "bms"):
             self.chart_switch(x+w-109,y+11,"SOC","soc")
             self.chart_switch(x+w-65,y+11,"Voltage","bms")
         else:
-            self.chart_switch(x+w-102,y+11,"Écart","gap")
+            self.chart_switch(x+w-102,y+11,"Gap","gap")
             self.chart_switch(x+w-58,y+11,"Solar","pv")
         if mode == "gap":
             points = self.gap_points(now)
             limit = max(.10,ceil(max((abs(value) for _,value in points),default=0)*10)/10)
-            label(self,x+16,y+42,"MPPT − batterie",10,MUTED)
+            label(self,x+16,y+42,"MPPT − battery",10,MUTED)
             plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,BLUE)],now,HISTORY,(-limit,limit),"V",
-                 window="Il y a 10 min",max_gap=8.5,response=2.5,fill_first=False)
+                 window="10 min ago",max_gap=8.5,response=2.5,fill_first=False)
             return
         if mode == "soc":
             points = self.charge_history
@@ -238,9 +246,9 @@ class Overview(tk.Canvas):
             samples = [value for timestamp,value in points if now-CHARGE_HISTORY <= timestamp <= now]
             low = max(0,min(80,floor((min(samples,default=20)-4)/10)*10))
             high = min(100,max(low+20,ceil((max(samples,default=100)+2)/10)*10))
-            label(self,x+16,y+42,"3 derniers jours",10,MUTED)
+            label(self,x+16,y+42,"Last 3 days",10,MUTED)
             plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
-                 window="J−3",max_gap=CHARGE_BUCKET*1.5,time_marks=((1/3,"J−2"),(2/3,"J−1")))
+                 window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=((1/3,"2d ago"),(2/3,"1d ago")))
             return
         if mode == "bms":
             series = [(self.history["bms"], GREEN), (self.history["mppt"], BLUE)]
@@ -265,7 +273,7 @@ class Overview(tk.Canvas):
         elapsed = now-first
         duration = next((window for window in (60, 120, 300) if elapsed <= window), HISTORY)
         plot(self,(x+47,y+54,x+w-16,y+h-29),series,now,duration,limits,unit,
-             window=f"Il y a {duration//60} min",max_gap=8.5,response=response,fill_first=mode!="bms")
+             window=f"{duration//60} min ago",max_gap=8.5,response=response,fill_first=mode!="bms")
 
     def chart_switch(self, x, y, text, mode):
         tag = f"chart-{mode}"

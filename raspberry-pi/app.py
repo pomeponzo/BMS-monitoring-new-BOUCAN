@@ -101,7 +101,7 @@ class App:
         self.lbl(top,"Boucan",INK,22,bold=True).pack(side="left")
         self.status_label=self.var(top,"state","BMS · Starting",MUTED,12)
         self.status_label.pack(side="right",padx=(15,0))
-        self.btn(top,"Quitter",self.close).pack(side="right",padx=3)
+        self.btn(top,"Quit",self.close).pack(side="right",padx=3)
         self.btn(top,"History",self.history).pack(side="right",padx=3)
         self.btn(top,"Settings",lambda:self.overview.open_settings()).pack(side="right",padx=3)
         self.btn(top,"MPPT Data",lambda:self.overview.open_telemetry()).pack(side="right",padx=3)
@@ -303,4 +303,8 @@ class App:
         self.worker.stop_flag.set();self.solar.stop.set();self.root.destroy()
 
 if __name__=="__main__":
-    root=tk.Tk();App(root);root.mainloop()
+    root = tk.Tk()
+    root.tk.call("package", "require", "msgcat")
+    root.tk.call("::msgcat::mclocale", "en")
+    App(root)
+    root.mainloop()
