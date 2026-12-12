@@ -45,10 +45,12 @@ class WifiIndicator(tk.Canvas):
         try:
             devices = subprocess.run(["nmcli", "-t", "-f", "TYPE,STATE", "device", "status"],
                                      capture_output=True, text=True, timeout=3, check=True).stdout
-            connected = "wifi:connected" in devices.splitlines()
-            internet = subprocess.run(["nmcli", "-t", "networking", "connectivity", "check"],
-                                      capture_output=True, text=True, timeout=6, check=True).stdout.strip()
-            online = connected and internet == "full"
+            online = False
+            if "wifi:connected" in devices.splitlines():
+                # Read NetworkManager's state without requesting a privileged probe.
+                internet = subprocess.run(["nmcli", "-t", "networking", "connectivity"],
+                                          capture_output=True, text=True, timeout=3, check=True).stdout.strip()
+                online = internet == "full"
         except (OSError, subprocess.SubprocessError):
             online = False
         self.results.put(online)
