@@ -12,7 +12,7 @@ import tempfile
 import time
 import tkinter as tk
 
-from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED
+from visuals import AMBER, BG, BLUE, FONT, GREEN, GRID, HERO, INK, MUTED, PANEL, RED, label
 
 
 class Pinch:
@@ -127,23 +127,16 @@ class Navigation(tk.Frame):
         self.context_state = None
 
     def build_instruments(self):
-        self.instruments = tk.Frame(self, bg=PANEL, padx=12, pady=8, highlightthickness=1,
-                                    highlightbackground=GRID)
-        self.speed = tk.StringVar(self, "–")
-        self.hour_speed = tk.StringVar(self, "–")
-        self.course = tk.StringVar(self, "–")
-        for column, (caption, value, color) in enumerate((
-            ("SOG", self.speed, GREEN), ("GPS course", self.course, BLUE),
-        )):
-            field = tk.Frame(self.instruments, bg=PANEL)
-            field.grid(row=0, column=column, sticky="nw", padx=(0, 14) if column == 0 else 0)
-            tk.Label(field, text=caption, fg=MUTED, bg=PANEL, font=(FONT, -12, "bold")).pack(anchor="w")
-            tk.Label(field, textvariable=value, fg=color, bg=PANEL, font=(FONT, -32, "bold")).pack(anchor="w")
-        secondary = tk.Frame(self.instruments, bg=PANEL)
-        secondary.grid(row=1, column=0, columnspan=2, sticky="ew")
-        tk.Label(secondary, text="15 sec avrg", fg=MUTED, bg=PANEL, font=(FONT, -10)).pack(side="left")
-        tk.Label(secondary, textvariable=self.hour_speed, fg=INK, bg=PANEL,
-                 font=(FONT, -12, "bold")).pack(side="right")
+        pane = self.instruments = tk.Canvas(self, width=404, height=140, bg=PANEL, bd=0, highlightthickness=0)
+        pane.create_rectangle(0, 0, 403, 139, outline=GRID)
+        pane.create_line(238, 13, 238, 96, fill=GRID)
+        pane.create_line(16, 106, 388, 106, fill=GRID)
+        label(pane, 16, 23, "SOG", 15, MUTED, bold=True)
+        label(pane, 254, 23, "GPS course", 15, MUTED, bold=True)
+        self.speed = label(pane, 16, 66, "– kn", 52, GREEN, bold=True)
+        self.course = label(pane, 254, 66, "–°", 52, BLUE, bold=True)
+        label(pane, 16, 122, "15 sec avrg", 14, MUTED)
+        self.hour_speed = label(pane, 388, 122, "1 hr avg  –", 17, INK, anchor="e", bold=True)
         self.route_button = tk.Button(self, text="Create Route", command=lambda: self.send_anchor("route"),
                                       bg=PANEL, fg=BLUE, activebackground=BLUE, activeforeground=BG,
                                       font=(FONT, -16, "bold"), relief="flat", bd=0, padx=12, pady=8,
@@ -152,13 +145,13 @@ class Navigation(tk.Frame):
 
     def update_instruments(self, now):
         speed, average, course = self.gps.readings(now) if self.gps_live else (None, None, None)
-        for variable, reading in (
+        for item, reading in (
             (self.speed, f"{speed:.1f} kn" if speed is not None else "– kn"),
             (self.hour_speed, f"1 hr avg  {average:.1f} kn" if average is not None else "1 hr avg  –"),
             (self.course, f"{round(course)%360:03d}°" if course is not None else "–°"),
         ):
-            if variable.get() != reading:
-                variable.set(reading)
+            if self.instruments.itemcget(item, "text") != reading:
+                self.instruments.itemconfigure(item, text=reading)
 
     def place_instruments(self):
         if self.anchor_mode:
@@ -172,7 +165,7 @@ class Navigation(tk.Frame):
         self.instruments.place(in_=self.host, x=50, y=self.overlay_top(50, self.instruments.winfo_reqwidth()))
         self.route_button.place(in_=self.host, x=route_x,
                                 y=self.overlay_top(route_x, self.route_button.winfo_reqwidth()))
-        self.instruments.lift(self.host)
+        tk.Misc.tkraise(self.instruments, self.host)
         self.route_button.lift(self.host)
 
     def overlay_top(self, x, width):
