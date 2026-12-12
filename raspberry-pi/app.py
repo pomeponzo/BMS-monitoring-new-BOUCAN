@@ -50,6 +50,7 @@ class Plot(tk.Canvas):
     def __init__(self,parent,title,seconds):
         super().__init__(parent,bg=PANEL,highlightthickness=0,height=145)
         self.title=title; self.seconds=seconds
+        self.trace_image = None
     def draw(self,points,now):
         self.delete("all")
         w,h=self.winfo_width(),self.winfo_height()
@@ -59,9 +60,9 @@ class Plot(tk.Canvas):
         label(self,w-16,23,"A",11,MUTED,anchor="e")
         upper=max(5,math.ceil(max((v for _,v in points),default=0)/5)*5)
         long_view=self.seconds==86400
-        plot(self,(47,44,w-16,h-28),[(points,GREEN)],now,self.seconds,(0,upper),"A",
-             window="24 hr ago" if long_view else "60 sec ago",
-             max_gap=150 if long_view else 8.5,response=15*60 if long_view else 8)
+        self.trace_image = plot(self,(47,44,w-16,h-28),[(points,GREEN)],now,self.seconds,(0,upper),"A",
+                                window="24 hr ago" if long_view else "60 sec ago",
+                                max_gap=150 if long_view else 8.5,response=140 if long_view else 2.2)
 
 class App:
     def __init__(self,root):

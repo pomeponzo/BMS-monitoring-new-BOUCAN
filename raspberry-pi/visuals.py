@@ -1,6 +1,8 @@
 """Shared theme and time-series rendering for the desktop dashboard."""
 
-from math import ceil, exp
+from math import ceil, exp, floor
+
+from PIL import Image, ImageDraw, ImageTk
 
 BG = "#0b1119"
 PANEL = "#131d29"
@@ -43,28 +45,18 @@ def segments(points, max_gap):
 
 
 def smooth_values(points, response):
-    """Average neighboring samples with symmetric time decay within one segment."""
+    """Apply a time-based forward/backward low-pass filter within one segment."""
     if response <= 0 or len(points) < 3:
         return points
-    past = [(points[0][1], 1.0)]
+    values = [points[0][1]]
     for (previous, _), (timestamp, value) in zip(points, points[1:]):
-        decay = exp(-(timestamp - previous) / response)
-        total, weight = past[-1]
-        past.append((value + decay * total, 1 + decay * weight))
-
-    future_total = future_weight = 0.0
-    total, weight = past[-1]
-    result = [(points[-1][0], total / weight)]
+        weight = exp(-(timestamp - previous) / response)
+        values.append(weight * values[-1] + (1 - weight) * value)
     for i in range(len(points) - 2, -1, -1):
-        timestamp, _ = points[i]
-        following, following_value = points[i+1]
-        decay = exp(-(following - timestamp) / response)
-        future_total = decay * (following_value + future_total)
-        future_weight = decay * (1 + future_weight)
-        total, weight = past[i]
-        result.append((timestamp, (total + future_total) / (weight + future_weight)))
-    result.reverse()
-    return result
+        weight = exp(-(points[i+1][0] - points[i][0]) / response)
+        values[i] = weight * values[i+1] + (1 - weight) * values[i]
+    values[0], values[-1] = points[0][1], points[-1][1]
+    return [(point[0], value) for point, value in zip(points, values)]
 
 
 def curve(points, x_scale):
@@ -83,7 +75,7 @@ def curve(points, x_scale):
     tangents.append(slopes[-1])
     result = []
     for i, ((x, y), (_, next_y), step) in enumerate(zip(points, points[1:], steps)):
-        count = max(1, min(32, ceil(step * x_scale / 2)))
+        count = max(2, min(32, ceil(step * x_scale / 2)))
         for k in range(count):
             u = k/count
             u2, u3 = u*u, u*u*u
@@ -100,33 +92,59 @@ def plot(canvas, bounds, series, now, duration, limits, unit, *, window, max_gap
     if right <= left or bottom <= top or high <= low:
         return
     span = right - left
+    origin_x, origin_y = floor(left) - 3, floor(top) - 3
+    width, height = ceil(right) - origin_x + 4, ceil(bottom) - origin_y + 4
+    background = Image.new("RGB", (width, height), PANEL)
+    grid = ImageDraw.Draw(background)
+    grid_left, grid_right = round(left) - origin_x, round(right) - origin_x
+    grid_top, grid_bottom = round(top) - origin_y, round(bottom) - origin_y
     tick_count = 5 if unit == "%" or low < 0 < high else 4
     for i in range(tick_count):
         ratio = i / (tick_count-1)
         y = bottom - ratio * (bottom - top)
-        canvas.create_line(left, y, right, y, fill=GRID)
+        row = round(y) - origin_y
+        grid.line((grid_left, row, grid_right, row), fill=GRID)
         value = low + (high-low)*ratio
         precision = (2 if high-low < .6 else 1) if unit == "V" else 0
         label(canvas, left-8, y, f"{value:.{precision}f}", 10, MUTED, anchor="e", mono=True)
     for fraction, mark in time_marks or ((1/4, ""), (1/2, ""), (3/4, "")):
         x = left + fraction * span
-        canvas.create_line(x, top, x, bottom, fill=GRID, dash=(2, 5))
+        column = round(x) - origin_x
+        for row in range(grid_top, grid_bottom + 1, 7):
+            grid.line((column, row, column, min(row + 1, grid_bottom)), fill=GRID)
         if mark:
             label(canvas, x, bottom+17, mark, 10, MUTED, anchor="center")
     label(canvas, left, bottom+17, window, 10, MUTED)
     label(canvas, right, bottom+17, "Now", 10, MUTED, anchor="e")
-    has_samples = False
+    scale = 2
+    layer = None
+    stroke_width = round(2.7 * scale)
     for points, color in series:
         visible = ((t, v) for t, v in points if now-duration <= t <= now)
         for segment in segments(visible, max_gap):
-            has_samples = True
+            if layer is None:
+                layer = Image.new("RGBA", (width * scale, height * scale))
+                drawing = ImageDraw.Draw(layer)
             samples = curve(smooth_values(segment, response), span / duration)
-            pixels = [(left + span*(t-now+duration)/duration,
-                       bottom-(bottom-top)*(min(high, max(low, v))-low)/(high-low)) for t, v in samples]
-            coords = [value for point in pixels for value in point]
+            pixels = [
+                (round((left + span*(t-now+duration)/duration - origin_x) * scale),
+                 round((bottom - (bottom-top)*(min(high, max(low, v))-low)/(high-low) - origin_y) * scale))
+                for t, v in samples
+            ]
             if len(pixels) > 1:
-                canvas.create_line(*coords, fill=color, width=2.7, capstyle="round", joinstyle="round")
+                drawing.line(pixels, fill=color, width=stroke_width)
+                x, y = pixels[0]
+                radius = stroke_width / 2
+                drawing.ellipse((x-radius, y-radius, x+radius, y+radius), fill=color)
             x, y = pixels[-1]
-            canvas.create_oval(x-2.5,y-2.5,x+2.5,y+2.5,fill=color,outline="")
-    if not has_samples:
+            radius = 2.5 * scale
+            drawing.ellipse((x-radius, y-radius, x+radius, y+radius), fill=color)
+    if layer is not None:
+        traces = layer.resize((width, height), Image.Resampling.BOX)
+        background.paste(traces, mask=traces.getchannel("A"))
+    # Transfer an opaque image so Tk avoids alpha-compositing the whole chart.
+    image = ImageTk.PhotoImage(background, master=canvas)
+    canvas.create_image(origin_x, origin_y, image=image, anchor="nw")
+    if layer is None:
         label(canvas, (left+right)/2, (top+bottom)/2, "No data", 12, MUTED, anchor="center")
+    return image

@@ -42,6 +42,7 @@ class Overview(tk.Canvas):
         self.layout = None
         self.flow_state = None
         self.chart_state = None
+        self.chart_images = ()
         self.next_chart_draw = 0
         self.bind("<Configure>", lambda event: self.draw())
         self.bind("<Button-1>", self.activate_chart_switch)
@@ -138,8 +139,10 @@ class Overview(tk.Canvas):
             chart_y = top + flow_height + gutter
             chart_height = content_height - flow_height - gutter
             chart_width = (span - gutter) / 2
-            self.draw_chart(start, chart_y, chart_width, chart_height, now, self.chart_mode)
-            self.draw_chart(start+chart_width+gutter, chart_y, chart_width, chart_height, now, self.side_chart)
+            self.chart_images = (
+                self.draw_chart(start, chart_y, chart_width, chart_height, now, self.chart_mode),
+                self.draw_chart(start+chart_width+gutter, chart_y, chart_width, chart_height, now, self.side_chart),
+            )
             for item in self.find_all()[first_new_item:]:
                 self.addtag_withtag("energy-charts", item)
             self.chart_state = chart_state
@@ -265,9 +268,8 @@ class Overview(tk.Canvas):
             points = self.gap_points(now)
             limit = max(.10,ceil(max((abs(value) for _,value in points),default=0)*10)/10)
             label(self,x+16,y+42,"MPPT − battery",10,MUTED)
-            plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,BLUE)],now,HISTORY,(-limit,limit),"V",
-                 window="10 min ago",max_gap=8.5,response=30)
-            return
+            return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,BLUE)],now,HISTORY,(-limit,limit),"V",
+                        window="10 min ago",max_gap=8.5,response=2.5)
         if mode == "soc":
             points = self.charge_history
             if self.app.last and (not points or points[-1][0] < self.app.stamp):
@@ -276,16 +278,14 @@ class Overview(tk.Canvas):
             low = max(0,min(80,floor((min(samples,default=20)-4)/10)*10))
             high = min(100,max(low+20,ceil((max(samples,default=100)+2)/10)*10))
             label(self,x+16,y+42,"Last 3 days",10,MUTED)
-            plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
-                 window="3d ago",max_gap=CHARGE_BUCKET*1.5,response=45*60,
-                 time_marks=((1/3,"2d ago"),(2/3,"1d ago")))
-            return
+            return plot(self,(x+47,y+54,x+w-16,y+h-29),[(points,GREEN)],now,CHARGE_HISTORY,(low,high),"%",
+                        window="3d ago",max_gap=CHARGE_BUCKET*1.5,time_marks=((1/3,"2d ago"),(2/3,"1d ago")))
         if mode == "bms":
             series = [(self.history["bms"], GREEN), (self.history["mppt"], BLUE)]
             samples = [v for points,_ in series for t,v in points if now-HISTORY<=t<=now]
             low=floor(min(samples,default=12)*2)/2
             high=max(low+.5,ceil(max(samples,default=13)*2)/2)
-            unit, limits = "V", (low, high)
+            unit, limits, response = "V", (low, high), 2.5
             label(self,x+16,y+40,"BMS",10,GREEN)
             label(self,x+53,y+40,"MPPT",10,BLUE)
             bms = self.app.last
@@ -297,13 +297,13 @@ class Overview(tk.Canvas):
         else:
             series=[(self.history["pv"],AMBER)]
             high=max(30,ceil(max((v for t,v in self.history["pv"] if now-HISTORY<=t<=now),default=0)/30)*30)
-            unit,limits="W",(0,high)
+            unit,limits,response="W",(0,high),4
         label(self,x+w-17,y+43,unit,10,MUTED,anchor="e")
         first = min((p[0][0] for p,_ in series if p), default=now)
         elapsed = now-first
         duration = next((window for window in (60, 120, 300) if elapsed <= window), HISTORY)
-        plot(self,(x+47,y+54,x+w-16,y+h-29),series,now,duration,limits,unit,
-             window=f"{duration//60} min ago",max_gap=8.5,response=max(8,duration*.06))
+        return plot(self,(x+47,y+54,x+w-16,y+h-29),series,now,duration,limits,unit,
+                    window=f"{duration//60} min ago",max_gap=8.5,response=response)
 
     def chart_switch(self, x, y, text, mode):
         tag = f"chart-{mode}"
