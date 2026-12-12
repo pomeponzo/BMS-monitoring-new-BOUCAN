@@ -79,6 +79,9 @@ class GPSHistory:
 class Navigation(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
+        # The tab fills its parent in either layout. Its children must not resize it
+        # when replacing the Anchor grid with the single, full-width chart host.
+        self.grid_propagate(False)
         self.rowconfigure(1, weight=1)
         self.columnconfigure((0, 1), weight=1, uniform="navigation")
         self.readouts = {key: tk.StringVar(self, "-") for key in ("solar", "soc", "current")}
