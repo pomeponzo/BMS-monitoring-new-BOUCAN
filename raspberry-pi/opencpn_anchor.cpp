@@ -1,8 +1,10 @@
 // Bridge for native charts, GPS telemetry and Anchor Watch in OpenCPN 5.10.2.
 #include <wx/aui/aui.h>
 #include <wx/datetime.h>
+#include <wx/eventfilter.h>
 #include <wx/string.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +12,7 @@
 #include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <sys/socket.h>
 
@@ -74,10 +77,16 @@ bool drew_route = false;
 bool initialized_split = false;
 bool layout_refresh_pending = false;
 wxSize layout_size;
+using WatchClock = std::chrono::steady_clock;
+constexpr auto gps_grace = std::chrono::seconds(60);
+std::optional<WatchClock::time_point> fix_lost_at;
+wxString suspended_watch;
+bool last_fix_alarm = false;
 
 bool owns_watch()
 {
-    return pAnchorWatchPoint1 && g_AW1GUID.StartsWith(prefix);
+    return g_AW1GUID.StartsWith(prefix)
+        && (pAnchorWatchPoint1 || (!suspended_watch.empty() && suspended_watch == g_AW1GUID));
 }
 
 bool valid_fix()
@@ -86,6 +95,65 @@ bool valid_fix()
         && std::isfinite(gLon) && std::abs(gLon) <= 180;
 }
 
+void restore_watch()
+{
+    if (!suspended_watch.empty() && suspended_watch == g_AW1GUID
+            && !pAnchorWatchPoint1 && pWayPointMan) {
+        pAnchorWatchPoint1 = pWayPointMan->FindRoutePointByGUID(suspended_watch);
+        if (!pAnchorWatchPoint1)
+            g_AW1GUID.Clear();
+    }
+    suspended_watch.Clear();
+}
+
+bool loss_alarm_due(WatchClock::time_point now)
+{
+    return fix_lost_at && now - *fix_lost_at >= gps_grace;
+}
+
+void update_watch(WatchClock::time_point now)
+{
+    if (!owns_watch()) {
+        suspended_watch.Clear();
+        fix_lost_at.reset();
+        last_fix_alarm = false;
+        return;
+    }
+    if (valid_fix()) {
+        if (fix_lost_at) {
+            restore_watch();
+            AnchorAlertOn1 = last_fix_alarm;
+            fix_lost_at.reset();
+        } else {
+            last_fix_alarm = AnchorAlertOn1;
+        }
+        return;
+    }
+    if (!fix_lost_at)
+        fix_lost_at = now;
+    if (last_fix_alarm || loss_alarm_due(now) || pAnchorWatchPoint2) {
+        restore_watch();
+        if (pAnchorWatchPoint1 && (last_fix_alarm || loss_alarm_due(now)))
+            AnchorAlertOn1 = true;
+    } else if (pAnchorWatchPoint1) {
+        // The native frame timer bypasses the radius check when GPS is lost.
+        // Keep the GUID and mark, but suspend this slot during the grace period.
+        suspended_watch = g_AW1GUID;
+        pAnchorWatchPoint1 = nullptr;
+        AnchorAlertOn1 = false;
+    }
+}
+
+class AnchorEventFilter : public wxEventFilter {
+public:
+    int FilterEvent(wxEvent &event) override
+    {
+        if (event.GetEventType() == wxEVT_TIMER || event.GetEventType() == wxEVT_PAINT)
+            update_watch(WatchClock::now());
+        return Event_Skip;
+    }
+};
+
 void reply(const char *message)
 {
     send(channel, message, std::char_traits<char>::length(message), MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -93,6 +161,9 @@ void reply(const char *message)
 
 void status()
 {
+    const auto now = WatchClock::now();
+    update_watch(now);
+    const bool fix = valid_fix();
     long radius = 0;
     const char *state = "idle";
     if (owns_watch()) {
@@ -102,12 +173,11 @@ void status()
             if (point->m_MarkName.ToLong(&configured) && configured >= 5)
                 radius = configured > g_nAWMax ? g_nAWMax : configured;
         }
-        state = AnchorAlertOn1 || !valid_fix() ? "alarm" : "armed";
+        state = (fix ? AnchorAlertOn1 : last_fix_alarm || loss_alarm_due(now)) ? "alarm" : "armed";
     } else if (pAnchorWatchPoint1 || pAnchorWatchPoint2) {
         state = "external";
     }
     char message[128];
-    const bool fix = valid_fix();
     const double missing = std::numeric_limits<double>::quiet_NaN();
     std::snprintf(message, sizeof message, "STATE %u %s %ld %.6f %.6f %u %.6f %.6f",
                   fix ? 1u : 0u, state, radius, fix && gSog >= 0 ? gSog : missing,
@@ -208,7 +278,7 @@ void arm(const char *argument)
         reply("ERROR A valid OpenCPN GPS fix is required.");
         return;
     }
-    if (pAnchorWatchPoint1 || pAnchorWatchPoint2) {
+    if (owns_watch() || pAnchorWatchPoint1 || pAnchorWatchPoint2) {
         reply("ERROR An OpenCPN anchor watch is already active.");
         return;
     }
@@ -236,10 +306,20 @@ void arm(const char *argument)
 
 int poll(void *)
 {
+    static AnchorEventFilter alarm_filter;
+    static bool filtering = false;
+    if (!filtering) {
+        wxEvtHandler::AddFilter(&alarm_filter);
+        filtering = true;
+    }
+    update_watch(WatchClock::now());
     char command[64] = {};
     auto count = recv(channel, command, sizeof command - 1, MSG_DONTWAIT);
-    if (count == 0)
+    if (count == 0) {
+        restore_watch();
+        wxEvtHandler::RemoveFilter(&alarm_filter);
         return 0;
+    }
     if (count < 0)
         return 1;
     const std::string_view input(command, count);
@@ -255,6 +335,9 @@ int poll(void *)
         pAnchorWatchPoint1 = nullptr;
         g_AW1GUID.Clear();
         AnchorAlertOn1 = false;
+        suspended_watch.Clear();
+        fix_lost_at.reset();
+        last_fix_alarm = false;
         if (gFrame)
             gFrame->RefreshAllCanvas(false);
         status();

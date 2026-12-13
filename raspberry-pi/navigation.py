@@ -422,6 +422,8 @@ class Navigation(tk.Frame):
                 status = "Anchor Watch status unavailable"
             elif state == "alarm":
                 status = "ANCHOR ALARM" if self.anchor_gps else "ANCHOR ALARM · GPS lost"
+            elif not self.anchor_gps:
+                status = "Armed · Waiting for GPS"
         elif state == "external":
             status = "An Anchor Watch is already active in OpenCPN."
         elif live:
